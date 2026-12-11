@@ -38,6 +38,7 @@ class Rules:
     year: int
     data: dict[str, Any]
     used: dict[str, str] = field(default_factory=dict)  # path -> source, filled as values are read
+    values: dict[str, str] = field(default_factory=dict)  # path -> value of parameters actually used
 
     def _node(self, path: str) -> Any:
         node: Any = self.data
@@ -51,6 +52,7 @@ class Rules:
         if isinstance(node, dict) and "value" in node:
             self.used[path] = node.get("source", "")
             node = node["value"]
+        self.values[path] = str(node)
         return Decimal(str(node))
 
     def raw(self, path: str) -> Any:
@@ -58,6 +60,10 @@ class Rules:
 
     def sources(self) -> list[str]:
         return sorted(set(self.used.values()))
+
+    def parameters(self) -> dict[str, str]:
+        """Parameters the calculation used (rates as fractions), so answers can quote them verifiably."""
+        return dict(sorted(self.values.items()))
 
 
 @lru_cache

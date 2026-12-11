@@ -126,6 +126,7 @@ def calc_umowa_zlecenie(inp: ZlecenieInput) -> dict:
             "Zaliczka 12% bez kwoty zmniejszającej (chyba że złożono PIT-2); "
             "ostateczny podatek ustala się w zeznaniu rocznym."
         ],
+        "parametry": r.parameters(),
         "zrodla": r.sources(),
     }
 
@@ -160,5 +161,6 @@ def calc_umowa_o_dzielo(inp: DzieloInput) -> dict:
         "zaliczka_na_pit": tax,
         "netto": money(gross - tax),
         "uwagi": notes,
+        "parametry": r.parameters(),
         "zrodla": r.sources(),
     }

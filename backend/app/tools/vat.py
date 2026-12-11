@@ -49,6 +49,7 @@ def vat_exemption_check(inp: VatInput) -> dict:
             "limit": limit,
             "zwolnienie_mozliwe": False,
             "uwagi": notes + ["Czynności z art. 113 ust. 13 wyłączają zwolnienie niezależnie od obrotu."],
+            "parametry": r.parameters(),
             "zrodla": r.sources(),
         }
 
@@ -79,5 +80,6 @@ def vat_exemption_check(inp: VatInput) -> dict:
             "Do limitu nie wlicza się m.in. sprzedaży środków trwałych i niektórych czynności "
             "zwolnionych przedmiotowo (art. 113 ust. 2)."
         ],
+        "parametry": r.parameters(),
         "zrodla": r.sources(),
     }

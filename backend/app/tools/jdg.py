@@ -135,5 +135,6 @@ def compare_jdg_tax_forms(inp: JdgInput) -> dict:
         "formy": results,
         "najkorzystniejsza": best,
         "zalozenia": ASSUMPTIONS,
+        "parametry": r.parameters(),
         "zrodla": r.sources(),
     }
