@@ -1,6 +1,6 @@
 # Tax & contribution parameters for tax year 2026.
-# Every value carries a source: an act provision (verified against the ingested text) or an official
-# announcement. Values marked `source_kind: secondary` were cross-checked in several secondary sources
+# Every value carries a source: an act provision (verified against the ingested text of that act) or an
+# official announcement. Values marked `source_kind: secondary` were cross-checked in several secondary sources
 # (ZUS/MF announcements quoted by publishers) and must be re-verified against Monitor Polski / zus.pl.
 year: 2026
 
@@ -37,8 +37,8 @@ zus:
   minimum_wage: {value: "4806.00", source: "rozporządzenie RM w sprawie minimalnego wynagrodzenia na 2026 r.", source_kind: secondary}
   forecast_average_wage: {value: "9420.00", source: "ustawa budżetowa na 2026 r. (prognozowane przeciętne wynagrodzenie)", source_kind: secondary}
   annual_pension_base_cap: {value: "282600.00", source: "obwieszczenie MRPiPS (30-krotność prognozowanego wynagrodzenia)", source_kind: secondary}
-  full_base_share: {value: "0.60", source: "art. 18 ust. 8 ustawy o systemie ubezpieczeń społecznych"}
-  preferential_base_share: {value: "0.30", source: "art. 18a ust. 1 ustawy o systemie ubezpieczeń społecznych"}
+  full_base_share: {value: "0.60", source: "art. 18 ust. 8 ustawy o sus"}
+  preferential_base_share: {value: "0.30", source: "art. 18a ust. 1 ustawy o sus"}
   rates:
     pension: {value: "0.1952", source: "art. 22 ust. 1 pkt 1 ustawy o sus"}
     disability_self_employed: {value: "0.08", source: "art. 22 ust. 1 pkt 2 ustawy o sus"}
@@ -48,11 +48,11 @@ zus:
     accident_default: {value: "0.0167", source: "stopa dla płatników zgłaszających do 9 ubezpieczonych (od 1.04.2023)", source_kind: secondary}
     labour_fund: {value: "0.0245", source: "ustawa o rynku pracy (Fundusz Pracy); płatny gdy podstawa ≥ minimalne wynagrodzenie"}
   small_zus_plus:
-    max_prior_revenue: {value: 120000, source: "art. 18c ust. 1 ustawy o sus", source_kind: secondary}
+    max_prior_revenue: {value: 120000, source: "art. 18c ust. 1 ustawy o sus"}
 
 health:
   scale_rate: {value: "0.09", source: "art. 79 ust. 1 ustawy o świadczeniach opieki zdrowotnej"}
-  linear_rate: {value: "0.049", source: "art. 79 ust. 1 ustawy o świadczeniach opieki zdrowotnej"}
+  linear_rate: {value: "0.049", source: "art. 79a ust. 1 ustawy o świadczeniach opieki zdrowotnej"}
   monthly_minimum: {value: "432.54", source: "9% × 100% minimalnego wynagrodzenia (4806 zł); luty 2026 – styczeń 2027", source_kind: secondary}
   monthly_minimum_january: {value: "314.96", source: "styczeń 2026: 9% × 3499,50 zł (zasady roku składkowego 2025)", source_kind: secondary}
   ryczalt:
@@ -61,7 +61,7 @@ health:
       - {max_revenue: 60000, base_share: "0.60"}
       - {max_revenue: 300000, base_share: "1.00"}
       - {max_revenue: null, base_share: "1.80"}
-    source: "art. 81 ust. 2h ustawy o świadczeniach opieki zdrowotnej"
+    source: "art. 81 ust. 2f ustawy o świadczeniach opieki zdrowotnej"
 
 vat:
-  exemption_limit: {value: 240000, source: "art. 113 ust. 1 ustawy o VAT (od 1.01.2026)", source_kind: secondary}
+  exemption_limit: {value: 240000, source: "art. 113 ust. 1 ustawy o VAT"}
