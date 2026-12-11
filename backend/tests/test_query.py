@@ -20,3 +20,11 @@ def test_concepts_and_glossary():
 def test_act_hints():
     assert analyze("Jaka stawka ryczałtu dla programisty?").acts == ["ryczalt"]
     assert analyze("Ile wynosi kwota wolna?").acts == []
+
+
+def test_paragraph_superscript_and_new_acts():
+    assert extract_refs("art. 734 § 1 Kodeksu cywilnego") == [LegalRef("734", "1", None, "kc")]
+    assert extract_refs("art. 627¹ k.c.")[0] == LegalRef("627¹", None, None, "kc")
+    assert extract_refs("art. 113 ust. 1 ustawy o VAT")[0].act == "vat"
+    assert analyze("Co mówi art. 18 Prawa przedsiębiorców o uldze na start?").acts == ["pp"]
+    assert analyze("Czy muszę płacić VAT?").acts == []  # loose mention does not restrict retrieval

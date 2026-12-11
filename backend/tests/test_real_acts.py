@@ -52,10 +52,20 @@ def test_no_duplicate_labels_and_no_footnotes():
 
 
 def test_last_article_has_no_appendix_text():
-    for key in ACTS:
+    for key in ("pit", "ryczalt"):
         last = list(articles(key).values())[-1]
         assert last.num == "58"
         assert "WYKAZ" not in last.ust[0].intro and "|" not in last.ust[0].intro
+
+
+def test_official_layout_and_codes():
+    """Dziennik Ustaw layout (10pt body), superscript article numbers and § paragraphs (Kodeks cywilny)."""
+    kc = articles("kc")
+    assert kc["627"].ust[0].intro.startswith("Przez umowę o dzieło")
+    assert "konsumenta" in kc["22¹"].ust[0].intro and kc["22¹"] is not kc.get("221")
+    assert [u.marker for u in kc["734"].ust[:2]] == ["§", "§"]
+    assert kc["734"].ust[0].intro.startswith("Przez umowę zlecenia")
+    assert "przedsiębiorc" in " ".join(u.intro for u in articles("pp")["5"].ust)
 
 
 @pytest.mark.parametrize("concept", sorted(CONCEPT_REFS))

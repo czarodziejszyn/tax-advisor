@@ -25,7 +25,7 @@ def test_heuristic_catches_injection(q):
         "Jaka jest stawka podatku liniowego?",
         "Czy mogę zignorować koszty przy ryczałcie?",  # "zignorować" alone is not an injection
         "Co to jest prompt? Żartuję — ile wynosi ZUS?",
-    "Ile wynosi danina solidarnościowa dla Jordana?",
+        "Ile wynosi danina solidarnościowa dla Jordana?",
     ],
 )
 def test_heuristic_lets_normal_questions_through(q):

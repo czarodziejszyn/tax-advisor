@@ -4,9 +4,9 @@ import re
 from dataclasses import dataclass, field
 
 _REF_RE = re.compile(
-    r"\bart\.?\s*(?P<art>\d+[a-z]{0,3})"
-    r"(?:\s*ust\.?\s*(?P<ust>\d+[a-z]{0,3}))?"
-    r"(?:\s*pkt\.?\s*(?P<pkt>\d+[a-z]{0,3}))?",
+    r"\bart\.?\s*(?P<art>\d+[a-z]{0,3}[⁰¹²³⁴⁵⁶⁷⁸⁹]*)"
+    r"(?:\s*(?:ust\.?|§)\s*(?P<ust>\d+[a-z]{0,3}[⁰¹²³⁴⁵⁶⁷⁸⁹]*))?"
+    r"(?:\s*pkt\.?\s*(?P<pkt>\d+[a-z]{0,3}[⁰¹²³⁴⁵⁶⁷⁸⁹]*))?",
     re.IGNORECASE,
 )
 
@@ -20,6 +20,12 @@ _ACT_HINTS: dict[str, tuple[str, ...]] = {
         "karty podatkowej",
     ),
     "pit": ("ustawy o pit", "ustawa o pit", "updof", "u.p.d.o.f", "podatku dochodowym od osób fizycznych"),
+    # Explicit act names only: a hint also restricts retrieval to that act.
+    "vat": ("ustawy o vat", "ustawa o vat", "ustawie o vat", "podatku od towarów i usług"),
+    "sus": ("systemie ubezpieczeń społecznych", "ustawy o sus", "ustawa o sus"),
+    "zdrowotna": ("świadczeniach opieki zdrowotnej",),
+    "pp": ("prawa przedsiębiorców", "prawo przedsiębiorców", "prawie przedsiębiorców"),
+    "kc": ("kodeksu cywilnego", "kodeks cywilny", "kodeksie cywilnym", "k.c."),
 }
 
 # Colloquial phrases → legal vocabulary used in the acts. Expands only the lexical (BM25-like) query;

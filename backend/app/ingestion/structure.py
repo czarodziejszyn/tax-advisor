@@ -14,10 +14,13 @@ from app.ingestion.pdf import Line
 
 MARGIN_TOLERANCE = 6.0
 
-ARTICLE_RE = re.compile(r"^Art\.\s*(\d+[a-z]*)\.\s*(.*)$")
+_NUM = r"\d+[a-z]*[⁰¹²³⁴⁵⁶⁷⁸⁹]*"  # 30c, 627¹ (Kodeks cywilny uses superscript article numbers)
+ARTICLE_RE = re.compile(rf"^Art\.\s*({_NUM})\.\s*(.*)$")
 # The space after "1." is sometimes missing in the source ("Art. 22p. 1.Podatnicy").
-UST_RE = re.compile(r"^(\d+[a-z]{0,3})\.\s*([A-ZĄĆĘŁŃÓŚŹŻ(„\[].*)$")
-PKT_RE = re.compile(r"^(\d+[a-z]{0,3})\)\s*(.*)$")
+UST_RE = re.compile(r"^(\d+[a-z]{0,3}[⁰¹²³⁴⁵⁶⁷⁸⁹]*)\.\s*([A-ZĄĆĘŁŃÓŚŹŻ(„\[].*)$")
+# Codes (Kodeks cywilny) divide articles into paragraphs: "§ 1. Przez umowę zlecenia ..."
+PAR_RE = re.compile(r"^§\s*(\d+[a-z]{0,3}[⁰¹²³⁴⁵⁶⁷⁸⁹]*)\.\s*(.*)$")
+PKT_RE = re.compile(r"^(\d+[a-z]{0,3}[⁰¹²³⁴⁵⁶⁷⁸⁹]*)\)\s*(.*)$")
 CHAPTER_RE = re.compile(r"^(Rozdział|DZIAŁ|Dział)\s+([0-9IVXLC]+[a-z]*)\s*$")
 # The act's own text ends here; appendices (tables) follow.
 END_OF_ACT_RE = re.compile(r"^(Ustawa została ogłoszona|Załącznik(i)? (nr \d+ )?do ustawy|WYKAZ |TABELA )")
@@ -35,6 +38,7 @@ class Ust:
     num: str | None  # None when the article has no numbered ustępy
     intro: str = ""
     pkts: list[Pkt] = field(default_factory=list)
+    marker: str = "ust."  # "§" for paragraphs of codes
 
 
 @dataclass
@@ -133,8 +137,12 @@ def parse_articles(lines: list[Line]) -> list[Article]:
             art = Article(num=m_art.group(1), chapter=chapter)
             articles.append(art)
             rest = m_art.group(2)
-            m_ust = UST_RE.match(rest)
-            ust = Ust(num=m_ust.group(1), intro=m_ust.group(2)) if m_ust else Ust(num=None, intro=rest)
+            if m_par := PAR_RE.match(rest):
+                ust = Ust(num=m_par.group(1), intro=m_par.group(2), marker="§")
+            elif m_ust := UST_RE.match(rest):
+                ust = Ust(num=m_ust.group(1), intro=m_ust.group(2))
+            else:
+                ust = Ust(num=None, intro=rest)
             art.ust.append(ust)
             pkt = None
             continue
@@ -146,8 +154,19 @@ def parse_articles(lines: list[Line]) -> list[Article]:
         if art is None or ust is None:
             continue  # act title / preamble
 
+        m_par = PAR_RE.match(text) if near(line.x0, indent) else None
+        if (
+            m_par
+            and (ust.marker == "§" or ust.num is None)
+            and _is_plausible_next_ust(Ust(num=ust.num or "0"), m_par.group(1))
+        ):
+            ust = Ust(num=m_par.group(1), intro=m_par.group(2), marker="§")
+            art.ust.append(ust)
+            pkt = None
+            continue
+
         m_ust = UST_RE.match(text) if near(line.x0, indent) else None
-        if m_ust and _is_plausible_next_ust(ust, m_ust.group(1)):
+        if m_ust and ust.marker == "ust." and _is_plausible_next_ust(ust, m_ust.group(1)):
             ust = Ust(num=m_ust.group(1), intro=m_ust.group(2))
             art.ust.append(ust)
             pkt = None

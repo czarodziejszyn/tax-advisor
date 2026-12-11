@@ -49,6 +49,44 @@ ACTS: dict[str, ActSource] = {
             short_name="ustawa o ryczałcie",
             citation_suffix="ustawy o ryczałcie",
         ),
+        ActSource(
+            key="vat",
+            eli="DU/2026/1263",
+            title="Ustawa z dnia 11 marca 2004 r. o podatku od towarów i usług",
+            short_name="ustawa o VAT",
+            citation_suffix="ustawy o VAT",
+        ),
+        ActSource(
+            key="sus",
+            eli="DU/2026/1474",
+            title="Ustawa z dnia 13 października 1998 r. o systemie ubezpieczeń społecznych",
+            short_name="ustawa o systemie ubezpieczeń społecznych",
+            citation_suffix="ustawy o systemie ubezpieczeń społecznych",
+        ),
+        ActSource(
+            key="zdrowotna",
+            eli="DU/2025/1461",
+            title=(
+                "Ustawa z dnia 27 sierpnia 2004 r. o świadczeniach opieki zdrowotnej finansowanych ze środków "
+                "publicznych"
+            ),
+            short_name="ustawa o świadczeniach opieki zdrowotnej",
+            citation_suffix="ustawy o świadczeniach opieki zdrowotnej",
+        ),
+        ActSource(
+            key="pp",
+            eli="DU/2026/1484",
+            title="Ustawa z dnia 6 marca 2018 r. – Prawo przedsiębiorców",
+            short_name="Prawo przedsiębiorców",
+            citation_suffix="Prawa przedsiębiorców",
+        ),
+        ActSource(
+            key="kc",
+            eli="DU/2026/795",
+            title="Ustawa z dnia 23 kwietnia 1964 r. – Kodeks cywilny",
+            short_name="Kodeks cywilny",
+            citation_suffix="Kodeksu cywilnego",
+        ),
     ]
 }
 
