@@ -18,6 +18,11 @@ az login
 SUB=$(az account show --query id -o tsv)
 LOC=polandcentral   # student subscriptions restrict regions; check: az policy assignment list
 
+# 0. Register the resource providers (new subscriptions start with them unregistered)
+for p in Microsoft.App Microsoft.OperationalInsights Microsoft.DBforPostgreSQL Microsoft.Storage; do
+  az provider register --namespace $p
+done
+
 # 1. Remote Terraform state
 az group create -n rg-tfstate -l $LOC
 az storage account create -n <unique-name> -g rg-tfstate -l $LOC --sku Standard_LRS --min-tls-version TLS1_2
