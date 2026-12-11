@@ -24,3 +24,10 @@ node_modules/
 .DS_Store
 .idea/
 .vscode/
+
+# Terraform
+infra/terraform/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+infra/terraform/terraform.tfvars

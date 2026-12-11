@@ -1,0 +1,15 @@
+# cp terraform.tfvars.example terraform.tfvars   (terraform.tfvars is gitignored; keep secrets out of git)
+subscription_id = "00000000-0000-0000-0000-000000000000"
+location        = "polandcentral"
+
+api_image = "ghcr.io/<owner>/tax-advisor-api:<git-sha>"
+web_image = "ghcr.io/<owner>/tax-advisor-web:<git-sha>"
+
+# Only for private GHCR packages:
+# ghcr_username = "<github-user>"
+# ghcr_token    = "<token with read:packages>"
+
+groq_api_key = ""
+# gemini_api_key      = ""
+# langfuse_public_key = ""
+# langfuse_secret_key = ""
