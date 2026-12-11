@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      db:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: tax
+          POSTGRES_PASSWORD: tax
+          POSTGRES_DB: tax_advisor
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U tax -d tax_advisor"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgresql+psycopg://tax:tax@localhost:5432/tax_advisor
+      EMBEDDING_MODEL: fake
+      EMBEDDING_DIM: "768"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Lint
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+      - name: Migrate
+        run: uv run alembic upgrade head
+      - name: Download acts and check parser output
+        run: uv run python -m app.ingestion.run --dry-run
+      - name: Tests (unit + integration + parser regression on real acts)
+        run: uv run pytest -q
