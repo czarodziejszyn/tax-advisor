@@ -17,6 +17,7 @@ dependencies = [
     "httpx>=0.27",
     "pymupdf>=1.24",
     "pystempel>=2.0",
+    "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]

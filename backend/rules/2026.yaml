@@ -1,0 +1,67 @@
+# Tax & contribution parameters for tax year 2026.
+# Every value carries a source: an act provision (verified against the ingested text) or an official
+# announcement. Values marked `source_kind: secondary` were cross-checked in several secondary sources
+# (ZUS/MF announcements quoted by publishers) and must be re-verified against Monitor Polski / zus.pl.
+year: 2026
+
+pit:
+  scale:
+    threshold: {value: 120000, source: "art. 27 ust. 1 ustawy o PIT"}
+    rate_low: {value: "0.12", source: "art. 27 ust. 1 ustawy o PIT"}
+    rate_high: {value: "0.32", source: "art. 27 ust. 1 ustawy o PIT"}
+    tax_reducing_amount: {value: 3600, source: "art. 27 ust. 1 ustawy o PIT (kwota zmniejszająca podatek)"}
+  linear_rate: {value: "0.19", source: "art. 30c ust. 1 ustawy o PIT"}
+  linear_health_deduction_limit:
+    value: 14100
+    source: "art. 30c ust. 2 pkt 2 i ust. 2b–2c ustawy o PIT; obwieszczenie MF z 17.12.2025 (kwota na 2026)"
+    source_kind: secondary
+  ip_box_rate: {value: "0.05", source: "art. 30ca ust. 1 ustawy o PIT"}
+  solidarity_levy:
+    threshold: {value: 1000000, source: "art. 30h ust. 2 ustawy o PIT"}
+    rate: {value: "0.04", source: "art. 30h ust. 1 ustawy o PIT"}
+  advance_rate_personal_activity: {value: "0.12", source: "art. 41 ust. 1 ustawy o PIT (zaliczka wg najniższej stawki skali)"}
+  small_contract:
+    max_amount: {value: 200, source: "art. 30 ust. 1 pkt 5a ustawy o PIT"}
+    rate: {value: "0.12", source: "art. 30 ust. 1 pkt 5a ustawy o PIT"}
+  kup:
+    standard_rate: {value: "0.20", source: "art. 22 ust. 9 pkt 4 ustawy o PIT"}
+    author_rate: {value: "0.50", source: "art. 22 ust. 9 pkt 3 ustawy o PIT"}
+    author_annual_limit: {value: 120000, source: "art. 22 ust. 9a ustawy o PIT (górna granica I progu skali)"}
+  youth_relief_limit: {value: 85528, source: "art. 21 ust. 1 pkt 148 ustawy o PIT"}
+
+ryczalt:
+  health_deduction_share: {value: "0.50", source: "art. 11 ust. 1a ustawy o ryczałcie (50% zapłaconych składek zdrowotnych)"}
+  revenue_limit_eur: {value: 2000000, source: "art. 6 ust. 4 ustawy o ryczałcie"}
+
+zus:
+  minimum_wage: {value: "4806.00", source: "rozporządzenie RM w sprawie minimalnego wynagrodzenia na 2026 r.", source_kind: secondary}
+  forecast_average_wage: {value: "9420.00", source: "ustawa budżetowa na 2026 r. (prognozowane przeciętne wynagrodzenie)", source_kind: secondary}
+  annual_pension_base_cap: {value: "282600.00", source: "obwieszczenie MRPiPS (30-krotność prognozowanego wynagrodzenia)", source_kind: secondary}
+  full_base_share: {value: "0.60", source: "art. 18 ust. 8 ustawy o systemie ubezpieczeń społecznych"}
+  preferential_base_share: {value: "0.30", source: "art. 18a ust. 1 ustawy o systemie ubezpieczeń społecznych"}
+  rates:
+    pension: {value: "0.1952", source: "art. 22 ust. 1 pkt 1 ustawy o sus"}
+    disability_self_employed: {value: "0.08", source: "art. 22 ust. 1 pkt 2 ustawy o sus"}
+    disability_employee: {value: "0.015", source: "art. 22 ust. 1 pkt 2 ustawy o sus (część finansowana przez ubezpieczonego)"}
+    pension_employee: {value: "0.0976", source: "art. 16 ust. 1 ustawy o sus (połowa składki emerytalnej)"}
+    sickness: {value: "0.0245", source: "art. 22 ust. 1 pkt 3 ustawy o sus"}
+    accident_default: {value: "0.0167", source: "stopa dla płatników zgłaszających do 9 ubezpieczonych (od 1.04.2023)", source_kind: secondary}
+    labour_fund: {value: "0.0245", source: "ustawa o rynku pracy (Fundusz Pracy); płatny gdy podstawa ≥ minimalne wynagrodzenie"}
+  small_zus_plus:
+    max_prior_revenue: {value: 120000, source: "art. 18c ust. 1 ustawy o sus", source_kind: secondary}
+
+health:
+  scale_rate: {value: "0.09", source: "art. 79 ust. 1 ustawy o świadczeniach opieki zdrowotnej"}
+  linear_rate: {value: "0.049", source: "art. 79 ust. 1 ustawy o świadczeniach opieki zdrowotnej"}
+  monthly_minimum: {value: "432.54", source: "9% × 100% minimalnego wynagrodzenia (4806 zł); luty 2026 – styczeń 2027", source_kind: secondary}
+  monthly_minimum_january: {value: "314.96", source: "styczeń 2026: 9% × 3499,50 zł (zasady roku składkowego 2025)", source_kind: secondary}
+  ryczalt:
+    reference_wage: {value: "9228.64", source: "przeciętne wynagrodzenie w sektorze przedsiębiorstw w IV kw. 2025 r. (komunikat Prezesa GUS)", source_kind: secondary}
+    brackets:
+      - {max_revenue: 60000, base_share: "0.60"}
+      - {max_revenue: 300000, base_share: "1.00"}
+      - {max_revenue: null, base_share: "1.80"}
+    source: "art. 81 ust. 2h ustawy o świadczeniach opieki zdrowotnej"
+
+vat:
+  exemption_limit: {value: 240000, source: "art. 113 ust. 1 ustawy o VAT (od 1.01.2026)", source_kind: secondary}
