@@ -37,6 +37,12 @@ class NumericCheckOut(BaseModel):
     ungrounded: list[str]
 
 
+class LegalRefCheckOut(BaseModel):
+    passed: bool
+    checked: int
+    unverified: list[str]
+
+
 class ChatResponse(BaseModel):
     answer: str
     sources: list[SourceOut]
@@ -44,6 +50,7 @@ class ChatResponse(BaseModel):
     invalid_citations: list[int]
     tool_calls: list[ToolCallOut] = []
     numeric_check: NumericCheckOut | None = None
+    legal_ref_check: LegalRefCheckOut | None = None
     warnings: list[str] = []
     disclaimer: str
     trace_id: str | None

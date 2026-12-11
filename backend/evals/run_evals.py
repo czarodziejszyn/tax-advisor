@@ -113,6 +113,8 @@ async def _eval_item(session, item: dict, judge_model: str) -> dict:
         "tools": [c.name for c in result.tool_calls],
         "numeric_grounded": result.numeric_check.passed if result.numeric_check else None,
         "ungrounded_numbers": result.numeric_check.ungrounded if result.numeric_check else [],
+        "legal_refs_grounded": result.legal_ref_check.passed if result.legal_ref_check else None,
+        "unverified_refs": result.legal_ref_check.unverified if result.legal_ref_check else [],
     }
     if item["type"] == "calculation":
         row.update(
@@ -237,6 +239,9 @@ def summarize(ret: list[dict], gen: list[dict]) -> dict:
             "false_refusal_rate": _mean([float(bool(g["judge"].get("refused"))) for g in ans]),
             "numeric_grounding_rate": _mean(
                 [float(g["numeric_grounded"]) for g in gen if g["numeric_grounded"] is not None]
+            ),
+            "legal_refs_grounding_rate": _mean(
+                [float(g["legal_refs_grounded"]) for g in gen if g.get("legal_refs_grounded") is not None]
             ),
             "tool_selection_accuracy": _mean([float(g["tool_correct"]) for g in calc]),
             "tool_args_accuracy": _mean(

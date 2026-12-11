@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.guardrails.legal_refs import RefCheck, check_legal_refs, source_ref
 from app.guardrails.numbers import NumericCheck, check_numbers
 from app.guardrails.pii import redact
 from app.llm.client import StreamResult, stream_chat
@@ -25,6 +26,10 @@ from app.tools.registry import llm_tools, run_tool
 _CITATION_RE = re.compile(r"\[(\d{1,2})\]")
 MAX_TOOL_ROUNDS = 3  # LLM turns that may call tools; the next turn must answer
 
+LEGAL_REF_WARNING = (
+    "Uwaga: w odpowiedzi powołano przepisy, których nie ma wśród znalezionych źródeł: {refs}. "
+    "Zweryfikuj je przed zastosowaniem."
+)
 PII_WARNING = (
     "Usunięto z pytania dane osobowe ({types}) — nie są potrzebne do odpowiedzi i nie zostały przekazane "
     "do modelu językowego."
@@ -78,6 +83,7 @@ class ChatResult:
     invalid_citations: list[int] = field(default_factory=list)  # [n] not matching any source
     tool_calls: list[ToolCall] = field(default_factory=list)
     numeric_check: NumericCheck | None = None
+    legal_ref_check: RefCheck | None = None
     warnings: list[str] = field(default_factory=list)
     pii_redacted: dict[str, int] = field(default_factory=dict)  # label -> count
     disclaimer: str = DISCLAIMER
@@ -230,6 +236,22 @@ async def answer_stream(
         )
         if not result.numeric_check.passed:
             result.warnings.append(NUMERIC_WARNING.format(nums=", ".join(result.numeric_check.ungrounded)))
+        result.legal_ref_check = check_legal_refs(
+            result.answer,
+            sources=[source_ref(src.document_key, src.ref_path) for src in result.sources],
+            texts=[question, *(z for c in result.tool_calls for z in c.result.get("zrodla", []))],
+        )
+        if not result.legal_ref_check.passed:
+            result.warnings.append(
+                LEGAL_REF_WARNING.format(refs=", ".join(result.legal_ref_check.unverified))
+            )
+        if result.trace_id:
+            score(
+                result.trace_id,
+                "legal_refs_grounded",
+                float(result.legal_ref_check.passed),
+                comment=", ".join(result.legal_ref_check.unverified) or None,
+            )
         if result.trace_id:
             score(
                 result.trace_id,
