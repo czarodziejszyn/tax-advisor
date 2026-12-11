@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import logging
 import math
+import re
 from functools import lru_cache
 from typing import Literal
 
@@ -41,7 +42,8 @@ async def _embed_batch(batch: list[str]) -> list[list[float]]:
             resp = await litellm.aembedding(model=s.embedding_model, input=batch, dimensions=s.embedding_dim)
             return [item["embedding"] for item in resp.data]
         except (litellm.RateLimitError, litellm.ServiceUnavailableError, litellm.Timeout) as e:
-            if attempt == MAX_RETRIES:
+            # A daily quota won't recover within minutes of backoff: fail fast (ingestion resumes later).
+            if attempt == MAX_RETRIES or re.search(r"per ?day", str(e), re.IGNORECASE):
                 raise
             log.warning(
                 "embedding rate-limited/unavailable (%s); retry %d in %.0fs", type(e).__name__, attempt, delay

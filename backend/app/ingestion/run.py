@@ -15,10 +15,12 @@ import hashlib
 import logging
 from collections import Counter
 
+import litellm
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
 
 from app.config import get_settings
-from app.db.models import Chunk, Document
+from app.db.models import Chunk, Document, EmbeddingCache
 from app.db.session import get_sessionmaker
 from app.ingestion.chunker import ChunkDraft, chunk_articles
 from app.ingestion.pdf import extract_consolidated_date, extract_lines
@@ -39,6 +41,48 @@ def build_chunks(source: ActSource, *, refresh: bool = False):
         articles, citation_suffix=source.citation_suffix, act_name=source.short_name.capitalize()
     )
     return as_of, articles, drafts
+
+
+class EmbeddingQuotaExhausted(RuntimeError):
+    pass
+
+
+async def _load_cache(model: str, hashes: list[str]) -> dict:
+    if not hashes:
+        return {}
+    async with get_sessionmaker()() as session:
+        rows = await session.execute(
+            select(EmbeddingCache.text_hash, EmbeddingCache.embedding).where(
+                EmbeddingCache.model == model, EmbeddingCache.text_hash.in_(hashes)
+            )
+        )
+        return dict(rows.all())
+
+
+async def _embed_and_cache(key: str, todo: list[ChunkDraft]) -> dict:
+    """Embed in batches and persist each batch immediately (own transaction), so progress survives quota
+    errors. Raises EmbeddingQuotaExhausted with a resumable message when the provider keeps refusing."""
+    s = get_settings()
+    out: dict = {}
+    step = s.embedding_batch_size
+    for i in range(0, len(todo), step):
+        batch = todo[i : i + step]
+        try:
+            vectors = await embed_texts([d.embed_text for d in batch])
+        except litellm.RateLimitError as e:
+            raise EmbeddingQuotaExhausted(
+                f"{key}: embedding quota exhausted after {i}/{len(todo)} new chunks; progress is saved, "
+                "re-run the same command later to continue."
+            ) from e
+        rows = [
+            {"model": s.embedding_model, "text_hash": d.text_hash, "embedding": list(map(float, v))}
+            for d, v in zip(batch, vectors, strict=True)
+        ]
+        async with get_sessionmaker()() as cache_session:
+            await cache_session.execute(insert(EmbeddingCache).values(rows).on_conflict_do_nothing())
+            await cache_session.commit()
+        out.update({d.text_hash: v for d, v in zip(batch, vectors, strict=True)})
+    return out
 
 
 async def upsert_document(source: ActSource, as_of, drafts: list[ChunkDraft]) -> None:
@@ -76,6 +120,9 @@ async def upsert_document(source: ActSource, as_of, drafts: list[ChunkDraft]) ->
                 )
             ).all()
         )
+        cached.update(
+            await _load_cache(s.embedding_model, [d.text_hash for d in drafts if d.text_hash not in cached])
+        )
         todo = [d for d in drafts if d.text_hash not in cached]
         log.info(
             "%s: %d chunks, %d cached embeddings, %d to embed",
@@ -85,8 +132,7 @@ async def upsert_document(source: ActSource, as_of, drafts: list[ChunkDraft]) ->
             len(todo),
         )
         if todo:
-            vectors = await embed_texts([d.embed_text for d in todo])
-            cached.update({d.text_hash: v for d, v in zip(todo, vectors, strict=True)})
+            cached.update(await _embed_and_cache(source.key, todo))
 
         if doc is None:
             doc = Document(source_type="act", key=source.key, valid_from=as_of)
@@ -116,22 +162,23 @@ async def upsert_document(source: ActSource, as_of, drafts: list[ChunkDraft]) ->
         ]
         await session.flush()
 
-        # A newer consolidated text supersedes older versions of the same act.
-        await session.execute(
-            update(Document)
-            .where(Document.key == source.key, Document.valid_from < as_of, Document.valid_to.is_(None))
-            .values(valid_to=as_of)
-        )
-        await session.execute(
-            update(Chunk)
-            .where(
-                Chunk.document_id.in_(
-                    select(Document.id).where(Document.key == source.key, Document.valid_to == as_of)
-                ),
-                Chunk.valid_to.is_(None),
+        # A newer consolidated text supersedes older versions of the same act (needs a date to compare).
+        if as_of is not None:
+            await session.execute(
+                update(Document)
+                .where(Document.key == source.key, Document.valid_from < as_of, Document.valid_to.is_(None))
+                .values(valid_to=as_of)
             )
-            .values(valid_to=as_of)
-        )
+            await session.execute(
+                update(Chunk)
+                .where(
+                    Chunk.document_id.in_(
+                        select(Document.id).where(Document.key == source.key, Document.valid_to == as_of)
+                    ),
+                    Chunk.valid_to.is_(None),
+                )
+                .values(valid_to=as_of)
+            )
         await session.commit()
         log.info("%s: stored %d chunks (as of %s)", source.key, len(drafts), as_of)
 
@@ -162,7 +209,11 @@ async def main() -> None:
                 f"duplicate labels: {len(dupes)}"
             )
             continue
-        await upsert_document(source, as_of, drafts)
+        try:
+            await upsert_document(source, as_of, drafts)
+        except EmbeddingQuotaExhausted as e:
+            log.error("%s", e)
+            raise SystemExit(2) from e
     flush()
 
 
