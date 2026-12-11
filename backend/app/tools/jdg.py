@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.tools.rules import Rules, get_rules, money, zloty
 from app.tools.zus import TaxForm, ZusStage, annual_health, monthly_social, social_base
@@ -17,6 +17,8 @@ ASSUMPTIONS = [
 
 class JdgInput(BaseModel):
     """Porównanie form opodatkowania JDG (skala, liniowy, ryczałt) w ujęciu rocznym."""
+
+    model_config = ConfigDict(extra="forbid")  # a misspelled argument must fail, not be ignored
 
     year: int = Field(2026, description="Rok podatkowy")
     revenue: Decimal = Field(..., ge=0, description="Roczny przychód netto w zł")

@@ -158,7 +158,7 @@ def run_tool(name: str, arguments: dict | str) -> dict:
     except ValidationError as e:
         return {
             "error": "Nieprawidłowe parametry",
-            "details": e.errors(include_url=False, include_context=False),
+            "details": to_jsonable(e.errors(include_url=False, include_context=False)),
         }
     except (UnsupportedYear, ValueError, json.JSONDecodeError) as e:
         return {"error": str(e)}

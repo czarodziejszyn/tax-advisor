@@ -2,13 +2,15 @@
 
 from decimal import Decimal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.tools.rules import get_rules, money, zloty
 
 
 class ZlecenieInput(BaseModel):
     """Wynagrodzenie z umowy zlecenia: składki, podatek, kwota netto (jedna wypłata)."""
+
+    model_config = ConfigDict(extra="forbid")  # a misspelled argument must fail, not be ignored
 
     year: int = Field(2026, description="Rok podatkowy")
     gross: Decimal = Field(..., gt=0, description="Kwota brutto z umowy w zł")
@@ -35,6 +37,8 @@ class ZlecenieInput(BaseModel):
 
 class DzieloInput(BaseModel):
     """Wynagrodzenie z umowy o dzieło: koszty (20% / 50% autorskie), podatek, kwota netto (jedna wypłata)."""
+
+    model_config = ConfigDict(extra="forbid")  # a misspelled argument must fail, not be ignored
 
     year: int = Field(2026, description="Rok podatkowy")
     gross: Decimal = Field(..., gt=0, description="Kwota brutto z umowy w zł")

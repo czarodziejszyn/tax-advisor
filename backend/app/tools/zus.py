@@ -8,7 +8,7 @@ monthly minimums (January 2026 still uses the previous year's minimum).
 from decimal import Decimal
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.tools.rules import Rules, get_rules, money
 
@@ -96,6 +96,8 @@ def annual_health(
 
 class ZusInput(BaseModel):
     """Miesięczne składki ZUS przedsiębiorcy (JDG) i minimalna składka zdrowotna."""
+
+    model_config = ConfigDict(extra="forbid")  # a misspelled argument must fail, not be ignored
 
     year: int = Field(2026, description="Rok podatkowy")
     zus_stage: ZusStage = Field(

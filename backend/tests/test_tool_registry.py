@@ -34,3 +34,10 @@ def test_run_tool_errors_are_returned_not_raised():
     assert "error" in run_tool("nope", {})
     assert run_tool("compare_jdg_tax_forms", {"revenue": -5})["error"] == "Nieprawidłowe parametry"
     assert "Brak parametrów" in run_tool("compare_jdg_tax_forms", {"revenue": 1, "year": 2019})["error"]
+
+
+def test_misspelled_argument_is_rejected():
+    # observed with gpt-oss-120b: "rycalt_rate" instead of "ryczalt_rate" silently dropped the ryczałt comparison
+    res = run_tool("compare_jdg_tax_forms", {"revenue": 240000, "rycalt_rate": 0.12})
+    assert res["error"] == "Nieprawidłowe parametry"
+    assert res["details"][0]["loc"] == ["rycalt_rate"]

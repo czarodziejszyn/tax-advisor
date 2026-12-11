@@ -4,13 +4,15 @@ import calendar
 from datetime import date
 from decimal import Decimal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.tools.rules import get_rules, money
 
 
 class VatInput(BaseModel):
     """Czy przedsiębiorca może korzystać ze zwolnienia podmiotowego z VAT (limit sprzedaży)."""
+
+    model_config = ConfigDict(extra="forbid")  # a misspelled argument must fail, not be ignored
 
     year: int = Field(2026, description="Rok podatkowy")
     sales_so_far: Decimal = Field(
