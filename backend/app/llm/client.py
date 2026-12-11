@@ -13,6 +13,7 @@ from app.config import get_settings
 from app.observability.tracing import generation
 
 litellm.drop_params = True  # ignore params a provider doesn't support instead of failing
+litellm.suppress_debug_info = True  # no "Give Feedback / Get Help" banners on every handled error
 
 log = logging.getLogger(__name__)
 
@@ -22,7 +23,7 @@ RETRYABLE = (
     litellm.Timeout,
     litellm.InternalServerError,
 )
-MAX_ATTEMPTS = 4
+MAX_ATTEMPTS = 5  # backoff 2s, 6s, 18s, 54s: outlasts a per-minute token window
 _DAILY_QUOTA_RE = re.compile(r"per ?day|PerDay", re.IGNORECASE)
 
 

@@ -154,3 +154,11 @@ def test_zus_tool_without_revenue():
     assert res["skladka_zdrowotna_ryczalt_do_60000_zl_miesiecznie"] == D("498.35")
     start = calc_zus_jdg(ZusInput(zus_stage=ZusStage.ULGA_NA_START))
     assert start["skladki_spoleczne_razem_miesiecznie"] == 0
+
+
+def test_compare_forms_reports_differences():
+    res = compare_jdg_tax_forms(JdgInput(revenue=D(240000), costs=D(20000), ryczalt_rate=D("0.12")))
+    f = res["formy"]
+    assert f["ryczalt"]["strata_wobec_najkorzystniejszej_rocznie"] == 0
+    assert f["liniowy"]["strata_wobec_najkorzystniejszej_rocznie"] == D("9827.11")  # 161 484.92 − 151 657.81
+    assert f["liniowy"]["strata_wobec_najkorzystniejszej_miesiecznie"] == D("818.93")

@@ -124,6 +124,11 @@ def compare_jdg_tax_forms(inp: JdgInput) -> dict:
         res["na_reke_miesiecznie"] = money(res["na_reke_rocznie"] / 12)
 
     best = max(results, key=lambda k: results[k]["na_reke_rocznie"])
+    # Ready-made differences, so the assistant never has to subtract numbers itself.
+    for res in results.values():
+        diff = results[best]["na_reke_rocznie"] - res["na_reke_rocznie"]
+        res["strata_wobec_najkorzystniejszej_rocznie"] = money(diff)
+        res["strata_wobec_najkorzystniejszej_miesiecznie"] = money(diff / 12)
     return {
         "rok": inp.year,
         "przychod": money(inp.revenue),

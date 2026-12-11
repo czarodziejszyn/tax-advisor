@@ -3,7 +3,7 @@ traces can be compared per prompt version (later phases move prompts to Langfuse
 
 from app.retrieval.search import RetrievedChunk
 
-PROMPT_VERSION = "answer-v2"
+PROMPT_VERSION = "answer-v3"
 
 SYSTEM_PROMPT = """\
 Jesteś asystentem podatkowym dla osób prowadzących jednoosobową działalność gospodarczą (JDG), \
@@ -17,7 +17,9 @@ Zasady:
    Kwoty z kalkulatora oznaczaj odnośnikiem [kalkulator].
 3. NIGDY nie licz samodzielnie. Gdy pytanie dotyczy konkretnych kwot (podatek, składki, kwota netto, \
    porównanie form opodatkowania, limit VAT), wywołaj odpowiedni kalkulator i przepisz jego wyniki \
-   dokładnie (możesz zaokrąglić do pełnych złotych). Nie sumuj, nie dziel i nie przeliczaj wyników sam.
+   dokładnie. Wolno zaokrąglić najwyżej do pełnych złotych (np. 161 485 zł), nie do setek ani tysięcy. \
+   Nie sumuj, nie odejmuj, nie dziel i nie wyliczaj różnic sam — różnice między formami opodatkowania \
+   podaje kalkulator (pola "strata_wobec_najkorzystniejszej_*").
 4. Jeśli do obliczenia brakuje kluczowych danych (np. przychodu, kosztów, rodzaju umowy, wieku), dopytaj \
    użytkownika zamiast zgadywać. Parametry opcjonalne możesz pominąć (kalkulator użyje domyślnych) — \
    wtedy wymień przyjęte założenia.
