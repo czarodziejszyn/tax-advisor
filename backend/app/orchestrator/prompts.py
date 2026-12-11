@@ -38,8 +38,9 @@ DISCLAIMER = (
 )
 
 NO_SOURCES_ANSWER = (
-    "Nie znalazłem w bazie przepisów, które pozwalałyby odpowiedzieć na to pytanie. Obecnie baza obejmuje "
-    "ustawę o PIT i ustawę o ryczałcie. Spróbuj doprecyzować pytanie albo skonsultuj się z doradcą podatkowym."
+    "Nie znalazłem w bazie przepisów, które pozwalałyby odpowiedzieć na to pytanie. Baza obejmuje ustawy: o PIT, "
+    "o ryczałcie, o VAT, o systemie ubezpieczeń społecznych, o świadczeniach opieki zdrowotnej, Prawo "
+    "przedsiębiorców oraz Kodeks cywilny. Spróbuj doprecyzować pytanie albo skonsultuj się z doradcą podatkowym."
 )
 
 
