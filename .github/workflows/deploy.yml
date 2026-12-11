@@ -1,0 +1,110 @@
+name: Deploy
+
+# 1) Every push to main builds and pushes both images to GHCR (tagged with the commit SHA).
+# 2) Deploying to Azure is manual (workflow_dispatch) and gated by the "production" environment.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Image tag to deploy (git SHA); empty = this commit"
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write # Azure OIDC login (no stored Azure credentials)
+
+env:
+  REGISTRY: ghcr.io/${{ github.repository_owner }}
+  # Must match app_settings in infra/terraform/variables.tf
+  PRELOAD_MODELS: intfloat/multilingual-e5-small,cross-encoder/mmarco-mMiniLMv2-L12-H384-v1
+
+jobs:
+  images:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: API image (with local embedding + reranker models)
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          push: true
+          build-args: |
+            EXTRAS=local
+            PRELOAD_MODELS=${{ env.PRELOAD_MODELS }}
+          tags: |
+            ${{ env.REGISTRY }}/tax-advisor-api:${{ github.sha }}
+            ${{ env.REGISTRY }}/tax-advisor-api:latest
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,scope=api,mode=max
+      - name: Web image
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/tax-advisor-web:${{ github.sha }}
+            ${{ env.REGISTRY }}/tax-advisor-web:latest
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: production # add required reviewers in repo settings to approve each deploy
+    defaults:
+      run:
+        working-directory: infra/terraform
+    env:
+      TAG: ${{ inputs.image_tag || github.sha }}
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_subscription_id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_groq_api_key: ${{ secrets.GROQ_API_KEY }}
+      TF_VAR_gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+      TF_VAR_langfuse_public_key: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+      TF_VAR_langfuse_secret_key: ${{ secrets.LANGFUSE_SECRET_KEY }}
+      # Only needed while the GHCR packages are private:
+      TF_VAR_ghcr_username: ${{ secrets.GHCR_USERNAME }}
+      TF_VAR_ghcr_token: ${{ secrets.GHCR_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.3"
+      - name: Init (remote state)
+        run: >-
+          terraform init -input=false
+          -backend-config="resource_group_name=${{ vars.TFSTATE_RESOURCE_GROUP }}"
+          -backend-config="storage_account_name=${{ vars.TFSTATE_STORAGE_ACCOUNT }}"
+          -backend-config="container_name=tfstate"
+          -backend-config="key=tax-advisor.tfstate"
+          -backend-config="use_oidc=true"
+      - name: Plan
+        run: >-
+          terraform plan -input=false -out=tfplan
+          -var="api_image=${{ env.REGISTRY }}/tax-advisor-api:${{ env.TAG }}"
+          -var="web_image=${{ env.REGISTRY }}/tax-advisor-web:${{ env.TAG }}"
+          -var="location=${{ vars.AZURE_LOCATION || 'polandcentral' }}"
+      - name: Apply
+        run: terraform apply -input=false tfplan
+      - name: Smoke test
+        run: |
+          URL=$(terraform output -raw web_url)
+          for i in $(seq 1 30); do curl -sf "$URL" >/dev/null && break; sleep 10; done
+          curl -sf "$URL/api/calculate" | head -c 300
