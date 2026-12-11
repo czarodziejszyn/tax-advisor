@@ -48,6 +48,22 @@ export function humanize(key: string): string {
     odliczona_skladka_zdrowotna: "Odliczona składka zdrowotna",
     strata_wobec_najkorzystniejszej_rocznie: "Mniej niż najlepsza forma (rocznie)",
     strata_wobec_najkorzystniejszej_miesiecznie: "Mniej niż najlepsza forma (miesięcznie)",
+    skladki_spoleczne_razem: "Składki społeczne razem",
+    skladki_spoleczne_rocznie: "Składki społeczne rocznie",
+    skladki_spoleczne_miesiecznie: "Składki społeczne miesięcznie",
+    skladki_spoleczne_razem_miesiecznie: "Składki społeczne razem (miesięcznie)",
+    skladki_miesiecznie: "Składki miesięcznie",
+    podstawa_miesieczna: "Podstawa miesięczna",
+    minimalna_skladka_zdrowotna_miesiecznie: "Minimalna składka zdrowotna (miesięcznie)",
+    skladka_zdrowotna_ryczalt_do_60000_zl_miesiecznie: "Składka zdrowotna na ryczałcie do 60 tys. zł (miesięcznie)",
+    przychod_zwolniony_ulga_dla_mlodych: "Przychód zwolniony (ulga dla młodych)",
+    sprzedaz_od_poczatku_roku: "Sprzedaż od początku roku",
+    pozostalo_do_limitu: "Pozostało do limitu",
+    zwolnienie_mozliwe: "Zwolnienie możliwe",
+    fundusz_pracy: "Fundusz Pracy",
+    przychod: "Przychód",
+    zus: "ZUS",
+    najkorzystniejsza: "Najkorzystniejsza forma",
   };
   if (special[key]) return special[key];
   const s = key.replace(/_/g, " ");

@@ -40,6 +40,7 @@ describe("format", () => {
 
   it("humanizes keys", () => {
     expect(humanize("na_reke_rocznie")).toBe("Na rękę rocznie");
-    expect(humanize("pozostalo_do_limitu")).toBe("Pozostalo do limitu");
+    expect(humanize("pozostalo_do_limitu")).toBe("Pozostało do limitu");
+    expect(humanize("brutto")).toBe("Brutto");
   });
 });

@@ -22,17 +22,31 @@ function Value({ k, v }: { k: string; v: Json }) {
 }
 
 function KeyValues({ data }: { data: Record<string, Json> }) {
+  const isGroup = (v: Json) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const flat = Object.entries(data).filter(([, v]) => !isGroup(v));
+  const groups = Object.entries(data).filter(([, v]) => isGroup(v));
   return (
-    <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">
-      {Object.entries(data).map(([k, v]) => (
-        <div key={k} className="contents">
-          <dt className="text-zinc-600 dark:text-zinc-400">{humanize(k)}</dt>
-          <dd className="text-right tabular-nums">
-            <Value k={k} v={v} />
-          </dd>
-        </div>
+    <div className="space-y-3">
+      {flat.length > 0 && (
+        <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">
+          {flat.map(([k, v]) => (
+            <div key={k} className="contents">
+              <dt className="text-zinc-600 dark:text-zinc-400">{humanize(k)}</dt>
+              <dd className="text-right tabular-nums">
+                <Value k={k} v={v} />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {/* nested objects (e.g. ZUS breakdown) get their own indented section */}
+      {groups.map(([k, v]) => (
+        <section key={k} className="border-l-2 border-zinc-200 pl-3 dark:border-zinc-800">
+          <h4 className="mb-1 text-xs font-semibold uppercase tracking-wide text-zinc-500">{humanize(k)}</h4>
+          <KeyValues data={v as Record<string, Json>} />
+        </section>
       ))}
-    </dl>
+    </div>
   );
 }
 
