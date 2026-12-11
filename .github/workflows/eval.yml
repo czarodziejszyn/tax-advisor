@@ -1,0 +1,91 @@
+name: Retrieval eval gate
+
+# Runs the retrieval eval (no LLM calls, no API keys) with the production retrieval config and fails if hit@5
+# on the held-out split drops below the gate. Triggered by changes that can move retrieval quality.
+on:
+  pull_request:
+    paths:
+      - "backend/app/retrieval/**"
+      - "backend/app/ingestion/**"
+      - "backend/app/llm/embeddings.py"
+      - "backend/evals/**"
+      - ".github/workflows/eval.yml"
+  schedule:
+    - cron: "0 4 * * 1" # weekly: catches upstream changes in the consolidated texts
+  workflow_dispatch:
+    inputs:
+      generate:
+        description: "Also run the generation eval (uses the GROQ_API_KEY repository secret and its daily quota)"
+        type: boolean
+        default: false
+      limit:
+        description: "Max items for the generation eval (free-tier token budget)"
+        default: "20"
+
+env:
+  # Held-out hit@5 gate. Production config measured 0.70 (see ARCHITECTURE.md "Results"); allow small noise.
+  MIN_TEST_HIT_AT_5: "0.65"
+
+jobs:
+  retrieval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      db:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: tax
+          POSTGRES_PASSWORD: tax
+          POSTGRES_DB: tax_advisor
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U tax -d tax_advisor"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgresql+psycopg://tax:tax@localhost:5432/tax_advisor
+      EMBEDDING_MODEL: local/intfloat/multilingual-e5-small
+      EMBEDDING_DIM: "384"
+      RERANK_MODEL: local/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1
+      HF_HOME: /home/runner/.cache/huggingface
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Cache models and downloaded acts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/huggingface
+            backend/data/raw
+          key: eval-${{ hashFiles('backend/app/ingestion/sources.py') }}-e5-mminilm
+      - run: uv sync --frozen --extra local
+      - run: uv run alembic upgrade head
+      - name: Ingest PIT and ryczałt (the eval sets' acts)
+        run: uv run python -m app.ingestion.run --act pit --act ryczalt
+      - name: Retrieval eval (dev + held-out), gated on held-out hit@5
+        run: >-
+          uv run python -m evals.run_evals
+          --dataset evals/datasets/phase1.jsonl --dataset evals/datasets/holdout.jsonl
+          --acts pit,ryczalt --min-test-hit-at-5 "$MIN_TEST_HIT_AT_5"
+      - name: Generation eval (manual only)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.generate }}
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          LLM_MODEL: groq/openai/gpt-oss-120b
+          JUDGE_MODEL: groq/qwen/qwen3.8-27b
+          GUARD_MODEL: groq/openai/gpt-oss-20b
+        run: >-
+          uv run python -m evals.run_evals --generate --guardrails --delay 30
+          --dataset evals/datasets/phase1.jsonl --dataset evals/datasets/guardrails.jsonl
+          --acts pit,ryczalt --limit "${{ inputs.limit }}"
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: retrieval-eval-report
+          path: backend/evals/results/

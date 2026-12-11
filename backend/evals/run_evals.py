@@ -2,7 +2,7 @@
 
     uv run python -m evals.run_evals                      # retrieval metrics only (cheap, no LLM calls)
     uv run python -m evals.run_evals --generate           # + answers, citations, LLM-as-judge
-    uv run python -m evals.run_evals --min-hit-at-5 0.8   # exit 1 if below threshold (CI gate)
+    uv run python -m evals.run_evals --min-test-hit-at-5 0.65   # exit 1 if held-out hit@5 is lower (CI gate)
 
 Writes a JSON (per-item details) and a Markdown report to evals/results/.
 With Langfuse configured, every generated answer is a trace and judge scores are attached to it.
@@ -371,6 +371,11 @@ async def main() -> int:
     p.add_argument("--acts", help="comma-separated act keys to restrict retrieval to (fair comparisons)")
     p.add_argument("--delay", type=float, default=0.0, help="seconds between generated items (rate limits)")
     p.add_argument("--min-hit-at-5", type=float, help="fail (exit 1) if retrieval hit@5 is below this")
+    p.add_argument(
+        "--min-test-hit-at-5",
+        type=float,
+        help="fail (exit 1) if hit@5 on the held-out test split is below this (CI gate)",
+    )
     args = p.parse_args()
 
     logging.basicConfig(level=logging.WARNING)
@@ -415,6 +420,11 @@ async def main() -> int:
     if args.min_hit_at_5 is not None and summary["retrieval"].get("hit@5", 0) < args.min_hit_at_5:
         print(f"FAIL: hit@5 {summary['retrieval']['hit@5']} < {args.min_hit_at_5}", file=sys.stderr)
         return 1
+    if args.min_test_hit_at_5 is not None:
+        test = summary["retrieval"].get("split_test", {}).get("hit@5")
+        if test is None or test < args.min_test_hit_at_5:
+            print(f"FAIL: held-out hit@5 {test} < {args.min_test_hit_at_5}", file=sys.stderr)
+            return 1
     return 0
 
 
