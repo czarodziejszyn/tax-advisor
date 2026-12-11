@@ -19,6 +19,38 @@ class StreamResult:
     text: str = ""
     usage: dict[str, int] = field(default_factory=dict)
     model: str = ""
+    tool_calls: list[dict] = field(default_factory=list)  # [{"id", "name", "arguments"}]
+
+    def assistant_message(self) -> dict:
+        """The assistant turn to append to the conversation before tool results."""
+        msg: dict = {"role": "assistant", "content": self.text or None}
+        if self.tool_calls:
+            msg["tool_calls"] = [
+                {
+                    "id": tc["id"],
+                    "type": "function",
+                    "function": {"name": tc["name"], "arguments": tc["arguments"]},
+                }
+                for tc in self.tool_calls
+            ]
+        return msg
+
+
+def accumulate_tool_calls(acc: dict[int, dict], deltas: Any) -> None:
+    """Merge streamed tool-call fragments (OpenAI delta format, which LiteLLM normalises all providers to):
+    the first fragment of each call carries id and name, later ones append to the JSON arguments."""
+    for d in deltas or []:
+        idx = getattr(d, "index", None)
+        idx = len(acc) if idx is None else idx
+        slot = acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+        if getattr(d, "id", None):
+            slot["id"] = d.id
+        fn = getattr(d, "function", None)
+        if fn is not None:
+            if getattr(fn, "name", None):
+                slot["name"] = fn.name
+            if getattr(fn, "arguments", None):
+                slot["arguments"] += fn.arguments
 
 
 def _usage(chunk_or_resp: Any) -> dict[str, int]:
@@ -31,7 +63,8 @@ def _usage(chunk_or_resp: Any) -> dict[str, int]:
 async def stream_chat(
     messages: list[dict], *, name: str, result: StreamResult, metadata: dict | None = None, **params: Any
 ) -> AsyncIterator[str]:
-    """Yield text deltas; `result` holds the full text and token usage when the stream ends."""
+    """Yield text deltas; `result` holds the full text, tool calls and token usage when the stream ends.
+    Pass `tools=[...]` to enable function calling."""
     s = get_settings()
     model = params.pop("model", s.llm_model)
     call_params = {"temperature": s.llm_temperature, "max_tokens": s.llm_max_tokens, **params}
@@ -41,8 +74,10 @@ async def stream_chat(
             model=model, messages=messages, stream=True, stream_options={"include_usage": True}, **call_params
         )
         first = True
+        calls: dict[int, dict] = {}
         async for chunk in response:
             if chunk.choices:
+                accumulate_tool_calls(calls, getattr(chunk.choices[0].delta, "tool_calls", None))
                 delta = chunk.choices[0].delta.content or ""
                 if delta:
                     if first:
@@ -52,7 +87,15 @@ async def stream_chat(
                     yield delta
             if usage := _usage(chunk):
                 result.usage = usage
-        g.update(output=result.text, usage_details=result.usage or None)
+        result.tool_calls = [
+            {**c, "id": c["id"] or f"call_{i}"} for i, c in sorted(calls.items()) if c["name"]
+        ]
+        g.update(
+            output={"text": result.text, "tool_calls": result.tool_calls}
+            if result.tool_calls
+            else result.text,
+            usage_details=result.usage or None,
+        )
 
 
 async def complete(messages: list[dict], *, name: str, metadata: dict | None = None, **params: Any) -> str:

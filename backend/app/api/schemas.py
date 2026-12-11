@@ -25,11 +25,26 @@ class SourceOut(BaseModel):
     cited: bool
 
 
+class ToolCallOut(BaseModel):
+    name: str
+    arguments: dict
+    result: dict
+
+
+class NumericCheckOut(BaseModel):
+    passed: bool
+    checked: int
+    ungrounded: list[str]
+
+
 class ChatResponse(BaseModel):
     answer: str
     sources: list[SourceOut]
     cited: list[int]
     invalid_citations: list[int]
+    tool_calls: list[ToolCallOut] = []
+    numeric_check: NumericCheckOut | None = None
+    warnings: list[str] = []
     disclaimer: str
     trace_id: str | None
 

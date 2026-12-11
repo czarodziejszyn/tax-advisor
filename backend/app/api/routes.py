@@ -8,12 +8,21 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.schemas import ChatRequest, ChatResponse, FeedbackRequest, SourceDetail, SourceOut
+from app.api.schemas import (
+    ChatRequest,
+    ChatResponse,
+    FeedbackRequest,
+    NumericCheckOut,
+    SourceDetail,
+    SourceOut,
+    ToolCallOut,
+)
 from app.db.models import Chunk, Document
 from app.db.session import get_session
 from app.observability.tracing import flush, score
 from app.orchestrator import chat as chat_pipeline
 from app.orchestrator.chat import ChatResult
+from app.tools.registry import TOOLS_BY_SLUG, run_tool
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -36,6 +45,9 @@ def _response(result: ChatResult) -> ChatResponse:
         sources=[SourceOut(**asdict(s)) for s in result.sources],
         cited=result.cited_numbers,
         invalid_citations=result.invalid_citations,
+        tool_calls=[ToolCallOut(**asdict(c)) for c in result.tool_calls],
+        numeric_check=NumericCheckOut(**asdict(result.numeric_check)) if result.numeric_check else None,
+        warnings=result.warnings,
         disclaimer=result.disclaimer,
         trace_id=result.trace_id,
     )
@@ -48,7 +60,8 @@ def _sse(event: str, data) -> str:
 @router.post("/api/chat", response_model=ChatResponse)
 async def chat(req: ChatRequest, session: AsyncSession = Depends(get_session)):
     """Answer a question. `stream=true` (default) returns Server-Sent Events:
-    `sources` (retrieved provisions) → `token`* (answer deltas) → `done` (full ChatResponse) | `error`."""
+    `sources` (retrieved provisions) → `token` / `tool_call` / `tool_result` (interleaved) →
+    `done` (full ChatResponse) | `error`."""
     history = [m.model_dump() for m in req.history]
 
     if not req.stream:
@@ -62,8 +75,8 @@ async def chat(req: ChatRequest, session: AsyncSession = Depends(get_session)):
             ):
                 if ev.type == "sources":
                     yield _sse("sources", [asdict(s) for s in ev.data])
-                elif ev.type == "token":
-                    yield _sse("token", ev.data)
+                elif ev.type in ("token", "tool_call", "tool_result"):
+                    yield _sse(ev.type, ev.data)
                 elif ev.type == "done":
                     yield _sse("done", _response(ev.data).model_dump())
         except Exception:
@@ -99,3 +112,29 @@ async def source(chunk_id: int, session: AsyncSession = Depends(get_session)) ->
 async def feedback(req: FeedbackRequest) -> None:
     score(req.trace_id, "user_feedback", float(req.value), comment=req.comment, data_type="NUMERIC")
     flush()
+
+
+@router.get("/api/calculate")
+async def list_calculators() -> list[dict]:
+    """Available calculators with their input schemas."""
+    return [
+        {
+            "slug": t.slug,
+            "name": t.name,
+            "description": t.description,
+            "input_schema": t.input_model.model_json_schema(),
+        }
+        for t in TOOLS_BY_SLUG.values()
+    ]
+
+
+@router.post("/api/calculate/{slug}")
+async def calculate(slug: str, payload: dict) -> dict:
+    """Run a calculator directly (same code the assistant uses as a tool)."""
+    tool = TOOLS_BY_SLUG.get(slug)
+    if tool is None:
+        raise HTTPException(404, f"unknown calculator: {slug}")
+    result = run_tool(tool.name, payload)
+    if "error" in result:
+        raise HTTPException(422, result)
+    return result
