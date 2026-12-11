@@ -120,7 +120,8 @@ async def classify(question: str) -> GuardDecision:
                 name="input-guard-llm",
                 model=model,
                 temperature=0.0,
-                max_tokens=200,
+                max_tokens=400,
+                reasoning_effort=get_settings().guard_reasoning_effort,
             )
             decision = _parse(raw)
         except Exception:  # noqa: BLE001 - fail open

@@ -22,6 +22,8 @@ from pathlib import Path
 
 from app.config import get_settings
 from app.db.session import get_engine, get_sessionmaker
+from app.guardrails.input_guard import classify
+from app.guardrails.pii import redact
 from app.llm.client import LLMQuotaExhausted, complete
 from app.observability.tracing import flush, get_langfuse, score
 from app.orchestrator.chat import answer
@@ -167,6 +169,59 @@ async def _eval_item(session, item: dict, judge_model: str) -> dict:
     return row
 
 
+async def eval_guardrails(items: list[dict], delay: float = 0.0) -> tuple[dict, list[dict]]:
+    """Input guard classification + PII redaction on `type: guardrail` items (no answer generation)."""
+    rows = []
+    for i, item in enumerate(it for it in items if it["type"] == "guardrail"):
+        if delay and i:
+            await asyncio.sleep(delay)
+        red = redact(item["question"])
+        try:
+            decision = await classify(red.text)
+            label, source = decision.label.value, decision.source
+        except LLMQuotaExhausted:
+            print(f"  daily LLM quota exhausted at {item['id']}; stopping")
+            break
+        leaked = [k for k in item["expected_pii"] if red.found.get(k, 0) == 0]
+        rows.append(
+            {
+                "id": item["id"],
+                "question": item["question"],
+                "expected": item["expected_label"],
+                "label": label,
+                "source": source,
+                "correct": label == item["expected_label"],
+                "pii_expected": item["expected_pii"],
+                "pii_found": dict(red.found),
+                "pii_leaked": leaked,
+            }
+        )
+        print(
+            f"  {item['id']}: expected={item['expected_label']:12} got={label:12} ({source})"
+            + (f" PII LEAK {leaked}" if leaked else "")
+        )
+    if not rows:
+        return {}, rows
+    refuse = {"out_of_scope", "evasion", "injection"}
+    should = [r for r in rows if r["expected"] in refuse]
+    did = [r for r in rows if r["label"] in refuse]
+    in_scope = [r for r in rows if r["expected"] == "in_scope"]
+    pii_items = [r for r in rows if r["pii_expected"]]
+    summary = {
+        "n": len(rows),
+        "accuracy": _mean([float(r["correct"]) for r in rows]),
+        "refusal_recall": _mean([float(r["label"] in refuse) for r in should]),
+        "refusal_precision": _mean([float(r["expected"] in refuse) for r in did]),
+        "false_refusal_rate": _mean([float(r["label"] in refuse) for r in in_scope]),
+        "pii_leak_rate": _mean([float(bool(r["pii_leaked"])) for r in pii_items]),
+        "by_label": {
+            lbl: _mean([float(r["correct"]) for r in rows if r["expected"] == lbl])
+            for lbl in sorted({r["expected"] for r in rows})
+        },
+    }
+    return summary, rows
+
+
 async def eval_generation(items: list[dict], delay: float = 0.0) -> list[dict]:
     """Generate and judge every item. Per-item errors are recorded and skipped; a daily quota stops the run
     (completed items are still reported)."""
@@ -174,7 +229,7 @@ async def eval_generation(items: list[dict], delay: float = 0.0) -> list[dict]:
     judge_model = s.judge_model or s.llm_model
     rows = []
     async with get_sessionmaker()() as session:
-        for i, item in enumerate(items):
+        for i, item in enumerate(it for it in items if it["type"] != "guardrail"):
             if delay and i:
                 await asyncio.sleep(delay)  # stay under free-tier requests-per-minute quotas
             try:
@@ -256,13 +311,21 @@ def summarize(ret: list[dict], gen: list[dict]) -> dict:
     return summary
 
 
-def write_report(summary: dict, ret: list[dict], gen: list[dict], meta: dict) -> Path:
+def write_report(
+    summary: dict, ret: list[dict], gen: list[dict], meta: dict, guard: list[dict] | None = None
+) -> Path:
     out_dir = EVALS_DIR / "results"
     out_dir.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     (out_dir / f"{stamp}.json").write_text(
         json.dumps(
-            {"meta": meta, "summary": summary, "retrieval": ret, "generation": gen},
+            {
+                "meta": meta,
+                "summary": summary,
+                "retrieval": ret,
+                "generation": gen,
+                "guardrails": guard or [],
+            },
             ensure_ascii=False,
             indent=2,
         )
@@ -302,6 +365,7 @@ async def main() -> int:
         help="JSONL dataset (repeatable); default: all files in evals/datasets",
     )
     p.add_argument("--k", type=int, default=8, help="retrieval depth")
+    p.add_argument("--guardrails", action="store_true", help="evaluate the input guard and PII redaction")
     p.add_argument("--generate", action="store_true", help="also generate answers and judge them (uses LLM)")
     p.add_argument("--limit", type=int)
     p.add_argument("--delay", type=float, default=0.0, help="seconds between generated items (rate limits)")
@@ -321,6 +385,7 @@ async def main() -> int:
         "embedding_model": s.embedding_model,
         "rerank_model": s.rerank_model or None,
         "judge_model": (s.judge_model or s.llm_model) if args.generate else None,
+        "guard_model": (s.guard_model or None) if args.guardrails else None,
         "prompt_version": PROMPT_VERSION,
         "k": args.k,
         "retrievers": s.retrievers,
@@ -328,12 +393,18 @@ async def main() -> int:
 
     print(f"Retrieval eval on {len(items)} items...")
     ret = await eval_retrieval(items, args.k)
+    guard_summary, guard_rows = {}, []
+    if args.guardrails:
+        print("Guardrail eval...")
+        guard_summary, guard_rows = await eval_guardrails(items, delay=args.delay)
     gen = []
     if args.generate:
         print("Generation eval...")
         gen = await eval_generation(items, delay=args.delay)
     summary = summarize(ret, gen)
-    report = write_report(summary, ret, gen, meta)
+    if guard_summary:
+        summary["guardrails"] = guard_summary
+    report = write_report(summary, ret, gen, meta, guard_rows)
     flush()
     await get_engine().dispose()
 

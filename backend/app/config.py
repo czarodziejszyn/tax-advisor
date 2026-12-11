@@ -25,6 +25,9 @@ class Settings(BaseSettings):
 
     # Small fast model for the input guard (scope / evasion / injection); empty = heuristics only
     guard_model: str = ""
+    # Reasoning models (e.g. gpt-oss) can spend the whole token budget on hidden reasoning and return no
+    # content; short classification calls use low effort. Ignored by models without reasoning controls.
+    guard_reasoning_effort: str = "low"
 
     # LLM-as-judge for evals; ideally a different model family than the generator (self-preference bias)
     judge_model: str = ""
