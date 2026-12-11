@@ -1,0 +1,73 @@
+"""LLM calls via LiteLLM (provider-agnostic), traced as Langfuse generations."""
+
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Any
+
+import litellm
+
+from app.config import get_settings
+from app.observability.tracing import generation
+
+litellm.drop_params = True  # ignore params a provider doesn't support instead of failing
+
+
+@dataclass
+class StreamResult:
+    """Filled in while streaming; complete after the iterator is exhausted."""
+
+    text: str = ""
+    usage: dict[str, int] = field(default_factory=dict)
+    model: str = ""
+
+
+def _usage(chunk_or_resp: Any) -> dict[str, int]:
+    u = getattr(chunk_or_resp, "usage", None)
+    if not u:
+        return {}
+    return {"input": u.prompt_tokens or 0, "output": u.completion_tokens or 0}
+
+
+async def stream_chat(
+    messages: list[dict], *, name: str, result: StreamResult, metadata: dict | None = None, **params: Any
+) -> AsyncIterator[str]:
+    """Yield text deltas; `result` holds the full text and token usage when the stream ends."""
+    s = get_settings()
+    model = params.pop("model", s.llm_model)
+    call_params = {"temperature": s.llm_temperature, "max_tokens": s.llm_max_tokens, **params}
+    result.model = model
+    with generation(name, model=model, input=messages, model_parameters=call_params, metadata=metadata) as g:
+        response = await litellm.acompletion(
+            model=model, messages=messages, stream=True, stream_options={"include_usage": True}, **call_params
+        )
+        first = True
+        async for chunk in response:
+            if chunk.choices:
+                delta = chunk.choices[0].delta.content or ""
+                if delta:
+                    if first:
+                        g.update(completion_start_time=_now())
+                        first = False
+                    result.text += delta
+                    yield delta
+            if usage := _usage(chunk):
+                result.usage = usage
+        g.update(output=result.text, usage_details=result.usage or None)
+
+
+async def complete(messages: list[dict], *, name: str, metadata: dict | None = None, **params: Any) -> str:
+    """Non-streaming call (judges, classifiers)."""
+    s = get_settings()
+    model = params.pop("model", s.llm_model)
+    call_params = {"temperature": s.llm_temperature, "max_tokens": s.llm_max_tokens, **params}
+    with generation(name, model=model, input=messages, model_parameters=call_params, metadata=metadata) as g:
+        resp = await litellm.acompletion(model=model, messages=messages, **call_params)
+        text = resp.choices[0].message.content or ""
+        g.update(output=text, usage_details=_usage(resp) or None)
+    return text
+
+
+def _now():
+    from datetime import UTC, datetime
+
+    return datetime.now(UTC)
