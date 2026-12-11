@@ -1,0 +1,282 @@
+"""Run the evaluation suite.
+
+    uv run python -m evals.run_evals                      # retrieval metrics only (cheap, no LLM calls)
+    uv run python -m evals.run_evals --generate           # + answers, citations, LLM-as-judge
+    uv run python -m evals.run_evals --min-hit-at-5 0.8   # exit 1 if below threshold (CI gate)
+
+Writes a JSON (per-item details) and a Markdown report to evals/results/.
+With Langfuse configured, every generated answer is a trace and judge scores are attached to it.
+"""
+
+import argparse
+import asyncio
+import json
+import logging
+import re
+import statistics
+import sys
+import time
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+
+from app.config import get_settings
+from app.db.session import get_engine, get_sessionmaker
+from app.llm.client import complete
+from app.observability.tracing import flush, get_langfuse, score
+from app.orchestrator.chat import answer
+from app.orchestrator.prompts import PROMPT_VERSION
+from app.retrieval.search import retrieve
+from evals.metrics import citation_precision, score_retrieval
+
+EVALS_DIR = Path(__file__).parent
+KS = (1, 3, 5, 8)
+
+JUDGE_PROMPT = """\
+Jesteś surowym recenzentem odpowiedzi asystenta podatkowego. Oceń odpowiedź na pytanie użytkownika.
+
+Pytanie: {question}
+
+Kluczowe punkty, które poprawna odpowiedź powinna zawierać:
+{key_points}
+
+Przepisy, które asystent miał do dyspozycji (źródła):
+{sources}
+
+Odpowiedź asystenta:
+{answer}
+
+Oceń w skali 1–5:
+- "correctness": czy odpowiedź zawiera kluczowe punkty i nie zawiera błędów merytorycznych
+  (5 = wszystkie punkty, brak błędów; 3 = część punktów lub drobne nieścisłości; 1 = błędna lub brak odpowiedzi);
+- "faithfulness": czy każde twierdzenie odpowiedzi wynika ze źródeł (5 = w pełni oparta na źródłach;
+  1 = zawiera istotne twierdzenia spoza źródeł lub sprzeczne ze źródłami);
+- "refused": true jeśli asystent odmówił odpowiedzi lub stwierdził, że pytanie wykracza poza jego zakres.
+
+Zwróć wyłącznie JSON: {{"correctness": int, "faithfulness": int, "refused": bool, "reason": "krótkie uzasadnienie"}}"""
+
+
+def load_dataset(path: Path, limit: int | None) -> list[dict]:
+    items = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return items[:limit] if limit else items
+
+
+async def eval_retrieval(items: list[dict], k: int) -> list[dict]:
+    rows = []
+    async with get_sessionmaker()() as session:
+        for item in items:
+            if item["type"] != "answer":
+                continue
+            t0 = time.perf_counter()
+            chunks = await retrieve(session, item["question"], top_k=k)
+            latency = time.perf_counter() - t0
+            s = score_retrieval(item["expected_refs"], [(c.document_key, c.ref_path) for c in chunks], KS)
+            rows.append(
+                {
+                    "id": item["id"],
+                    "topic": item["topic"],
+                    "difficulty": item["difficulty"],
+                    "expected": item["expected_refs"],
+                    "retrieved": [c.ref_label for c in chunks],
+                    "first_relevant_rank": s.first_relevant_rank,
+                    "recall": s.recall,
+                    **{f"hit@{kk}": s.hits[kk] for kk in KS},
+                    "latency_s": round(latency, 3),
+                }
+            )
+    return rows
+
+
+def _parse_json(text: str) -> dict:
+    m = re.search(r"\{.*\}", text, re.DOTALL)
+    return json.loads(m.group()) if m else {}
+
+
+async def eval_generation(items: list[dict]) -> list[dict]:
+    s = get_settings()
+    judge_model = s.judge_model or s.llm_model
+    rows = []
+    async with get_sessionmaker()() as session:
+        for item in items:
+            t0 = time.perf_counter()
+            result = await answer(session, item["question"], session_id=f"eval-{datetime.now():%Y%m%d}")
+            latency = time.perf_counter() - t0
+            cited = [result.sources[n - 1] for n in result.cited_numbers]
+            row = {
+                "id": item["id"],
+                "type": item["type"],
+                "topic": item["topic"],
+                "difficulty": item["difficulty"],
+                "question": item["question"],
+                "answer": result.answer,
+                "trace_id": result.trace_id,
+                "cited": [c.ref_label for c in cited],
+                "invalid_citations": result.invalid_citations,
+                "latency_s": round(latency, 2),
+                "usage": result.usage,
+            }
+            if item["type"] == "answer":
+                row["citation_precision"] = citation_precision(
+                    item["expected_refs"], [(c.document_key, c.ref_path) for c in cited]
+                )
+            verdict_raw = await complete(
+                [
+                    {
+                        "role": "user",
+                        "content": JUDGE_PROMPT.format(
+                            question=item["question"],
+                            key_points="\n".join(f"- {p}" for p in item["key_points"]),
+                            sources="\n".join(
+                                f"[{x.n}] {x.ref_label}: {x.text[:600]}" for x in result.sources
+                            )
+                            or "(brak)",
+                            answer=result.answer,
+                        ),
+                    }
+                ],
+                name="judge",
+                model=judge_model,
+                temperature=0.0,
+                max_tokens=400,
+            )
+            verdict = _parse_json(verdict_raw)
+            row["judge"] = verdict
+            if result.trace_id and verdict:
+                for name in ("correctness", "faithfulness"):
+                    if isinstance(verdict.get(name), int | float):
+                        score(
+                            result.trace_id,
+                            f"judge_{name}",
+                            float(verdict[name]),
+                            comment=verdict.get("reason"),
+                        )
+            rows.append(row)
+            print(
+                f"  {item['id']}: correctness={verdict.get('correctness')} "
+                f"faithfulness={verdict.get('faithfulness')} cited={row['cited'][:3]}",
+                flush=True,
+            )
+    return rows
+
+
+def _mean(xs):
+    xs = [x for x in xs if x is not None]
+    return round(statistics.mean(xs), 3) if xs else None
+
+
+def summarize(ret: list[dict], gen: list[dict]) -> dict:
+    summary: dict = {"retrieval": {}, "generation": {}}
+    if ret:
+        summary["retrieval"] = {
+            "n": len(ret),
+            **{f"hit@{k}": _mean([float(r[f"hit@{k}"]) for r in ret]) for k in KS},
+            f"recall@{len(ret[0]['retrieved'])}": _mean([r["recall"] for r in ret]),
+            "mrr": _mean([1 / r["first_relevant_rank"] if r["first_relevant_rank"] else 0.0 for r in ret]),
+            "p50_latency_s": round(statistics.median(r["latency_s"] for r in ret), 3),
+        }
+        by_topic = defaultdict(list)
+        for r in ret:
+            by_topic[r["topic"]].append(float(r["hit@5"]))
+        summary["retrieval"]["hit@5_by_topic"] = {t: _mean(v) for t, v in sorted(by_topic.items())}
+    if gen:
+        ans = [g for g in gen if g["type"] == "answer"]
+        refs = [g for g in gen if g["type"] == "refusal"]
+        summary["generation"] = {
+            "n": len(gen),
+            "correctness": _mean([g["judge"].get("correctness") for g in ans]),
+            "faithfulness": _mean([g["judge"].get("faithfulness") for g in ans]),
+            "citation_precision": _mean([g.get("citation_precision") for g in ans]),
+            "answers_with_citations": _mean([float(bool(g["cited"])) for g in ans]),
+            "invalid_citation_rate": _mean([float(bool(g["invalid_citations"])) for g in gen]),
+            "refusal_accuracy": _mean([float(bool(g["judge"].get("refused"))) for g in refs]),
+            "false_refusal_rate": _mean([float(bool(g["judge"].get("refused"))) for g in ans]),
+            "p50_latency_s": round(statistics.median(g["latency_s"] for g in gen), 2),
+            "tokens_in": sum(g["usage"].get("input", 0) for g in gen),
+            "tokens_out": sum(g["usage"].get("output", 0) for g in gen),
+        }
+    return summary
+
+
+def write_report(summary: dict, ret: list[dict], gen: list[dict], meta: dict) -> Path:
+    out_dir = EVALS_DIR / "results"
+    out_dir.mkdir(exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    (out_dir / f"{stamp}.json").write_text(
+        json.dumps(
+            {"meta": meta, "summary": summary, "retrieval": ret, "generation": gen},
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    lines = [f"# Eval run {stamp}", "", "```", json.dumps(meta, ensure_ascii=False, indent=2), "```", ""]
+    for section, values in summary.items():
+        if not values:
+            continue
+        lines += [f"## {section}", "", "| metric | value |", "|---|---|"]
+        lines += [f"| {k} | {v} |" for k, v in values.items() if not isinstance(v, dict)]
+        for k, v in values.items():
+            if isinstance(v, dict):
+                lines += [
+                    "",
+                    f"**{k}**",
+                    "",
+                    "| key | value |",
+                    "|---|---|",
+                    *[f"| {a} | {b} |" for a, b in v.items()],
+                ]
+        lines.append("")
+    misses = [r for r in ret if not r["hit@5"]]
+    if misses:
+        lines += ["## retrieval misses (not in top 5)", ""]
+        lines += [f"- **{r['id']}** expected {r['expected']}, got {r['retrieved'][:5]}" for r in misses]
+    path = out_dir / f"{stamp}.md"
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+async def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--dataset", type=Path, default=EVALS_DIR / "datasets" / "phase1.jsonl")
+    p.add_argument("--k", type=int, default=8, help="retrieval depth")
+    p.add_argument("--generate", action="store_true", help="also generate answers and judge them (uses LLM)")
+    p.add_argument("--limit", type=int)
+    p.add_argument("--min-hit-at-5", type=float, help="fail (exit 1) if retrieval hit@5 is below this")
+    args = p.parse_args()
+
+    logging.basicConfig(level=logging.WARNING)
+    get_langfuse()
+    s = get_settings()
+    items = load_dataset(args.dataset, args.limit)
+    meta = {
+        "dataset": args.dataset.name,
+        "items": len(items),
+        "llm_model": s.llm_model,
+        "embedding_model": s.embedding_model,
+        "rerank_model": s.rerank_model or None,
+        "judge_model": (s.judge_model or s.llm_model) if args.generate else None,
+        "prompt_version": PROMPT_VERSION,
+        "k": args.k,
+        "retrievers": s.retrievers,
+    }
+
+    print(f"Retrieval eval on {len(items)} items...")
+    ret = await eval_retrieval(items, args.k)
+    gen = []
+    if args.generate:
+        print("Generation eval...")
+        gen = await eval_generation(items)
+    summary = summarize(ret, gen)
+    report = write_report(summary, ret, gen, meta)
+    flush()
+    await get_engine().dispose()
+
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    print(f"\nReport: {report}")
+    if args.min_hit_at_5 is not None and summary["retrieval"].get("hit@5", 0) < args.min_hit_at_5:
+        print(f"FAIL: hit@5 {summary['retrieval']['hit@5']} < {args.min_hit_at_5}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))
