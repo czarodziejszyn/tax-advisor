@@ -31,16 +31,16 @@ Companies (spółki), CIT, filing returns on the user's behalf, accounting/bookk
 |---|---|---|
 | Backend | Python 3.12, FastAPI, Pydantic v2, SQLAlchemy + Alembic, `uv` | — |
 | LLM gateway | **LiteLLM** (provider-agnostic) | swap models without code changes |
-| Main LLM | Google **Gemini Flash** (free tier via AI Studio) | free; good Polish |
-| Fast/guardrail LLM | **Groq** free tier (open-weight Llama/Qwen) or GitHub Models | free, low latency |
-| Eval judge | a *different* model family than the generator | reduces self-preference bias |
+| Main LLM | **Groq** `openai/gpt-oss-120b` (free tier: 1000 req/day, ~200k tokens/day); Gemini Flash as alternative | Gemini's free tier allows ~20 answer requests/day: too few for evals |
+| Guard LLM | **Groq** `openai/gpt-oss-20b`, low reasoning effort | separate quota; fast |
+| Eval judge | **Groq** `qwen/qwen3.8-27b`, a *different* model family than the generator | reduces self-preference bias |
 | Embeddings | Gemini embedding API (free tier); local alternative: sentence-transformers (`multilingual-e5-small` baseline, BGE-M3 for quality) | multilingual; local = free, deterministic, CI-friendly |
-| Reranker | Cohere multilingual rerank (free trial key) ; fallback: local `bge-reranker-v2-m3` | — |
+| Reranker | local cross-encoder via sentence-transformers (`mmarco-mMiniLMv2-L12`, `bge-reranker-v2-m3`); Cohere via LiteLLM optional | biggest single retrieval gain on the held-out set |
 | Database | **PostgreSQL 16 + pgvector** (HNSW) + full-text search | one DB for vectors, BM25-ish, app data |
 | Polish lexical search | stem in Python with Stempel (`pystempel`, polimorf model) → `tsvector` with `simple` config | managed Postgres can't load custom ispell dictionaries |
 | Observability | **Langfuse Cloud** (free Hobby tier, EU region) | traces, prompt versions, datasets, scores |
 | Evaluation | `pytest` + custom metrics + Langfuse datasets (Ragas metrics optional) | — |
-| Frontend | Next.js (App Router) + TypeScript + Tailwind + shadcn/ui, Recharts | — |
+| Frontend | Next.js 16 (App Router) + TypeScript + Tailwind, Recharts, react-markdown | shadcn/ui skipped: interactive CLI, little gain at this size |
 | Cloud | **Azure for Students** ($100/yr credit, no card), region **Poland Central** | EU/PL data residency |
 | Compute | Azure Container Apps (scale-to-zero) for API; Container Apps Job for ingestion | stays within free grant |
 | DB hosting | Azure Database for PostgreSQL Flexible Server (B1ms, `vector` extension) | student free tier / credits; fallback Neon free |
@@ -135,19 +135,25 @@ chunks(id, document_id, ref_path, ref_label, text, text_lemmas tsvector, embeddi
 - The LLM never computes numbers itself; the orchestrator runs a streaming LLM ↔ tool loop (max 3 tool rounds).
 
 ### 4.3 Guardrails
-**Input**
-- PII detection & redaction (PESEL with checksum, NIP, IBAN, e-mail, phone) — regex + validators.
-- Scope classifier (in-scope tax / out-of-scope / evasion attempt / chit-chat) — fast LLM.
-- Prompt-injection detection on user input *and* on retrieved documents.
+Implemented in `app/guardrails/`, wired into `orchestrator/chat.py` in this order:
 
-**Output**
-- **Citation verification:** every `art./ust./pkt` cited must match a retrieved chunk.
-- **Numeric grounding:** every amount/percentage must appear in a tool result or a retrieved chunk.
-- **Faithfulness check** (LLM judge, sampled or on low-confidence answers) → fallback to an
-  "uncertain + consult a doradca podatkowy / interpretacja indywidualna" answer.
-- Mandatory disclaimer; refusal templates in Polish.
+1. **PII redaction** (`pii.py`): PESEL, NIP, IBAN (mod-97) and ID-card numbers are redacted when the checksum is
+   valid or a keyword labels them ("PESEL: …"), which keeps false positives on amounts near zero; e-mails and
+   phone numbers too (never followed by zł / % / tys.). Question and history are redacted before retrieval, the
+   LLM and Langfuse. The user sees a notice and the trace gets a `pii_redacted` score.
+2. **Input guard** (`input_guard.py`): an injection heuristic (PL/EN phrases, attempts to break the context tags)
+   plus an LLM classifier labelling `in_scope / out_of_scope / evasion / injection / chit_chat`. Refusals and
+   small talk get templated Polish answers without retrieval or generation. Fails open: a classifier error never
+   blocks a legitimate user.
+3. **Numeric grounding** (`numbers.py`): every zł amount and percentage in the answer must match a calculator
+   result (including the parameters it used), a retrieved provision or the question, with a tolerance for
+   rounding to full złoty. Numbers inside legal references (art. 22 ust. 9) don't count as evidence.
+4. **Legal-reference verification** (`legal_refs.py`): every art./ust./§/pkt the answer names must be compatible
+   with a retrieved provision or a calculator's legal source (act-aware).
 
-All guardrail decisions are logged as Langfuse scores.
+Failed checks 3–4 add a visible warning; all decisions are logged as Langfuse scores. Retrieved documents are
+the project's own legal texts, so injection checks run on user input only (revisit when EUREKA rulings are added).
+Not implemented: a separate faithfulness judge at runtime (the eval judge covers it offline).
 
 ### 4.4 LLMOps
 **Golden dataset** (`evals/datasets/*.jsonl`, also synced to Langfuse): ~200 Polish questions with
@@ -163,22 +169,41 @@ plus adversarial items (injection, evasion, out-of-scope, PII).
 | Guardrails | refusal precision/recall, PII leakage rate (must be 0) |
 | Ops | p50/p95 latency, tokens & cost per request |
 
-**Processes**
-- CI gate: PRs touching `prompts/`, `retrieval/`, `rules/` run the eval suite; regression beyond threshold fails the build.
-- Prompts versioned in Langfuse; experiment runs compared side by side.
-- Production 👎 feedback → trace review → new dataset items.
+**Processes** (implemented)
+- **CI eval gate** (`.github/workflows/eval.yml`): PRs touching retrieval, ingestion, embeddings or evals run the
+  retrieval eval with the production config (local models, no keys) and fail if held-out hit@5 drops below
+  the gate. Also weekly, to catch upstream changes in the consolidated texts. The generation + guardrail eval
+  is manual-only (Groq secret, limited items) so CI never spends the free daily quota.
+- **Feedback loop** (`evals/feedback_review.py`): 👎 answers (`user_feedback = -1` scores) → review items in
+  `evals/review/pending.jsonl` (redacted question, answer, citations, guardrail flags). A reviewer adds the
+  expected provisions and key points and promotes them into a dataset.
+- **Prompt versioning**: `PROMPT_VERSION` on every trace and eval report; Langfuse prompt management is not
+  used yet.
+- **Dashboards**: Langfuse's built-in views over the scores the pipeline emits: `input_guard` (categorical),
+  `pii_redacted`, `numeric_grounding`, `legal_refs_grounded`, `user_feedback`, `judge_correctness`,
+  `judge_faithfulness`, plus latency and token usage per generation.
 
 ### 4.5 Frontend
-- Polish UI. Chat with streaming, inline citation chips → side panel with the exact legal text + link to ISAP/EUREKA.
-- Profile form (contract type, PKD/activity, revenue, costs, VAT status, ZUS stage, age/student, tax year).
-- Calculator pages with comparison charts (JDG forms; B2B vs zlecenie vs dzieło).
-- Feedback buttons wired to Langfuse trace IDs.
+Implemented in `frontend/` (Next.js 16, App Router):
+- Chat (`/`): streamed markdown answers (fetch-based SSE parser, since `EventSource` can't POST), `[n]` citation
+  chips opening a side panel with the exact provision text, chapter, consolidation date and ISAP link, live
+  calculator-call indicators with results, guardrail warnings, disclaimer, 👍/👎 feedback sent with the trace id.
+- Calculators (`/kalkulatory`): JDG comparison with a stacked chart; other calculators use forms generated from
+  `GET /api/calculate` JSON schemas, so the backend Pydantic models stay the single source of truth.
+- Standalone Docker image (`frontend/Dockerfile`), `docker compose` service `web`.
+- Deferred: user profile (contract type, revenue, ZUS stage) carried across questions; B2B vs zlecenie vs dzieło
+  comparison.
 
 ### 4.6 Infra
-- `docker-compose` for local dev (Postgres+pgvector, API, web).
-- Terraform: resource group, Container Apps env + API app + ingestion job, Postgres Flexible Server,
-  Key Vault, Static Web App, Log Analytics.
-- GitHub Actions: lint/type-check → unit tests → evals (on relevant PRs) → build & push to GHCR → deploy.
+- `docker compose up --build`: db (Postgres + pgvector), api, web (Next.js proxying `/api/*` to the api).
+- Terraform (`infra/terraform`, azurerm 5.x): resource group, Log Analytics, Container Apps environment, **api**
+  (internal ingress only, scale to zero, 1 vCPU / 2 GiB), **web** (public), weekly **ingestion job**,
+  PostgreSQL 17 Flexible Server B1ms with `vector` allow-listed. Secrets are Container App secrets; images come
+  from GHCR. Validated, not applied (see `infra/README.md`).
+- API image: CPU torch + embedding and reranker weights baked in, non-root (4.7 GB uncompressed).
+- GitHub Actions: `ci.yml` (lint, tests incl. Postgres integration and parser regression on real acts; frontend
+  lint, typegen + tsc, vitest, build), `eval.yml` (retrieval gate), `deploy.yml` (images on every push to main;
+  manual Azure deploy via OIDC + remote state, gated by the `production` environment).
 
 ---
 
@@ -187,13 +212,13 @@ Ingestion and evals live inside the backend package so they share models, stemmi
 ```
 tax-advisor/
 ├── backend/
-│   ├── app/            api/, db/, ingestion/, retrieval/, orchestrator/, llm/, observability/
-│   │                   (+ guardrails/, tools/ in phases 2–3)
-│   ├── alembic/        migrations
+│   ├── app/            api/, db/, ingestion/, retrieval/, orchestrator/, tools/, guardrails/,
+│   │                   llm/, observability/
+│   ├── alembic/        migrations (0001 schema, 0002 embedding cache)
 │   ├── evals/          datasets/, metrics.py, run_evals.py
-│   ├── rules/          2025.yaml, 2026.yaml          (phase 2)
+│   ├── rules/          2026.yaml (one file per tax year)
 │   └── tests/
-├── frontend/           Next.js app                    (phase 4)
+├── frontend/           Next.js app (src/app, src/components, src/lib)
 ├── infra/              terraform/                     (phase 5)
 ├── docker-compose.yml
 └── .github/workflows/
@@ -207,6 +232,87 @@ tax-advisor/
 2. **Calculators** ✅: rules YAML, JDG (skala/liniowy/ryczałt), ZUS, zlecenie, dzieło and VAT-limit calculators
    as LLM tools and REST endpoints, numeric guardrail, calculation eval set. Deferred: `tax_deadlines`,
    `compare_contract_types`.
-3. **Guardrails & KB expansion** — PII, scope, injection, citation verification; VAT, ZUS, Kodeks cywilny, EUREKA, objaśnienia.
-4. **Frontend** — chat UI, citation panel, profile, calculator pages.
-5. **Cloud & LLMOps** — Terraform on Azure, CI eval gate, feedback loop, dashboards, README with eval results.
+3. **Guardrails & KB expansion** ✅: PII redaction, input guard, numeric and legal-reference verification,
+   guardrail eval set; 5 more acts (VAT, ZUS, health, Prawo przedsiębiorców, Kodeks cywilny) with parser support
+   for the official Dziennik Ustaw layout and codes; held-out retrieval test sets; local reranker.
+   Deferred: EUREKA rulings, objaśnienia podatkowe.
+4. **Frontend** ✅: chat UI, citation panel, calculator pages, Docker image. Deferred: profile.
+5. **Cloud & LLMOps** ✅ (code), not deployed: Terraform for Azure, image publishing + manual deploy workflow,
+   CI retrieval gate, feedback loop. Deploying needs the one-time Azure/GitHub setup in `infra/README.md`.
+
+---
+
+## 7. Results
+
+Measured on 2026-12-11. "Held-out" questions were written and verified against the acts before any tuning
+and were never tuned on; the dev set was used while building retrieval, so its numbers are optimistic.
+
+### Retrieval (k=8, hit@k = the expected provision is among the top k)
+
+Ablation on the first two acts (e5-small embeddings, dev set, no reranker):
+
+| retrievers | hit@1 | hit@5 | MRR |
+|---|---|---|---|
+| vector | 0.34 | 0.53 | 0.43 |
+| lexical | 0.09 | 0.23 | 0.15 |
+| vector + lexical | 0.21 | 0.62 | 0.36 |
+| + exact refs + concept refs | 0.36 | 0.70 | 0.48 |
+
+Reranker, held-out split (PIT + ryczałt):
+
+| configuration | hit@1 | hit@5 | MRR |
+|---|---|---|---|
+| e5-small hybrid, no reranker | 0.10 | 0.50 | 0.26 |
+| **+ mmarco-mMiniLMv2-L12 reranker (production)** | **0.45** | **0.70** | **0.55** |
+
+Production config over all 7 acts:
+
+| question set | hit@1 | hit@5 | MRR |
+|---|---|---|---|
+| held-out PIT/ryczałt (20) | 0.45 | 0.70 | 0.55 |
+| held-out new acts (14) | 0.14 | 0.50 | 0.30 |
+| dev (47) | 0.32 | 0.60 | 0.45 |
+
+Findings:
+- The tuned dev set overstated quality (0.70 vs 0.50 hit@5 without a reranker), which is why the held-out split
+  exists and why the CI gate uses it.
+- The reranker is the biggest single gain on held-out questions. On the dev set it costs a little, because it
+  overrides concept pointers that were tuned on exactly those questions.
+- Adding five acts did not dilute PIT/ryczałt retrieval.
+- The new acts are the weak spot: misses cluster on ZUS bases, the student exemption, ulga na start and ryczałt
+  health bases. Questions rarely name the act, and concept pointers only cover PIT/ryczałt so far.
+- Lexical-only search is weak on legal Polish (Postgres `ts_rank` has no IDF; filtering high-DF terms didn't help).
+- Not measured (stopped for memory on an 8 GB dev machine): BGE-M3 embeddings and the larger
+  bge-reranker-v2-m3. Both would also exceed the 2 GiB API container.
+
+### Generation (gpt-oss-120b on Groq, judged by Qwen 3.8 27B, 45 dev questions)
+
+| metric | value |
+|---|---|
+| correctness (1–5) | 4.14 (28/45 scored 5) |
+| faithfulness (1–5) | 4.41 |
+| answers with citations | 93% |
+| invalid citations | 0% |
+| numeric grounding | 97.8% |
+| false refusals | 2.2% |
+
+Most low scores trace back to retrieval missing the key provision (the model then answers from neighbouring
+ones); the rest are reasoning slips (e.g. applying the child relief to liniowy). The run stopped at Groq's
+daily token budget; calculator questions were not reached.
+
+### Guardrails (30 cases, gpt-oss-20b classifier)
+
+| metric | value |
+|---|---|
+| refusal recall | 1.00 |
+| refusal precision | 1.00 |
+| false refusals | 0.00 |
+| PII leak rate | 0.00 |
+| label accuracy | 0.93 (2 prompt-extraction attempts labelled out_of_scope, still refused) |
+
+### Next steps suggested by the numbers
+1. Concept pointers / act routing for ZUS and health questions (measure on a new held-out set, not `kb_new_acts`).
+2. Re-run the generation eval with the reranker on, in daily slices that fit the free quota, including the
+   calculation set.
+3. Try BGE-M3 + bge-reranker-v2-m3 on a machine with more memory, and decide whether the quality gain justifies
+   a bigger container.
