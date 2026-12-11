@@ -29,3 +29,26 @@ def test_score_retrieval_and_citation_precision():
         citation_precision(["pit:30c:1"], [("pit", {"art": "30c", "ust": "1"}), ("pit", {"art": "1"})]) == 0.5
     )
     assert citation_precision(["pit:30c:1"], []) is None
+
+
+def test_score_tool_use():
+    from evals.metrics import score_tool_use
+
+    calls = [("calc_zus_jdg", {"zus_stage": "pelny"})]  # sickness_insurance omitted → default True
+    res = score_tool_use(
+        "calc_zus_jdg",
+        {"zus_stage": "pelny", "sickness_insurance": True},
+        ["1926.76"],
+        calls,
+        "Składki wyniosą 1 926,76 zł miesięcznie.",
+    )
+    assert res == {"tool_correct": True, "args_correct": True, "numbers_recall": 1.0}
+    wrong = score_tool_use(
+        "calc_umowa_o_dzielo",
+        {"gross": 8000},
+        ["480"],
+        [("calc_umowa_o_dzielo", {"gross": 800})],
+        "Podatek 48 zł.",
+    )
+    assert wrong == {"tool_correct": True, "args_correct": False, "numbers_recall": 0.0}
+    assert score_tool_use(None, {}, [], [], "Podaj przychód.")["tool_correct"] is True

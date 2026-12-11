@@ -62,3 +62,40 @@ def citation_precision(expected: Sequence[str], cited: Sequence[tuple[str, dict]
         return None
     good = sum(any(ref_matches(e, k, p) for e in expected) for k, p in cited)
     return good / len(cited)
+
+
+def _num_eq(a, b) -> bool:
+    try:
+        return abs(float(a) - float(b)) < 1e-9
+    except (TypeError, ValueError):
+        return str(a) == str(b)
+
+
+def score_tool_use(
+    expected_tool: str | None, expected_args: dict, expected_numbers: list[str], calls: list, answer: str
+) -> dict:
+    """Tool-use metrics for one calculation item.
+    `calls` = [(name, arguments_dict), ...]. With `expected_tool=None` the right behaviour is to ask a
+    clarifying question instead of calling a tool."""
+    from app.guardrails.numbers import AMOUNT_RE, BARE_RE, _extract
+
+    names = [n for n, _ in calls]
+    if expected_tool is None:
+        return {"tool_correct": not calls, "args_correct": None, "numbers_recall": None}
+    from app.tools.registry import TOOLS
+
+    def effective(args: dict) -> dict:  # apply the tool's defaults, so omitting a default arg is fine
+        try:
+            return TOOLS[expected_tool].input_model.model_validate(args).model_dump(mode="json")
+        except Exception:
+            return args
+
+    matching = [effective(a) for n, a in calls if n == expected_tool]
+    args_ok = any(all(k in a and _num_eq(a[k], v) for k, v in expected_args.items()) for a in matching)
+    found = {v for _, v in _extract(AMOUNT_RE, answer)} | {v for _, v in _extract(BARE_RE, answer)}
+    hits = sum(any(abs(float(f) - float(e)) < 1 for f in found) for e in expected_numbers)
+    return {
+        "tool_correct": expected_tool in names,
+        "args_correct": args_ok,
+        "numbers_recall": hits / len(expected_numbers) if expected_numbers else None,
+    }

@@ -27,7 +27,7 @@ from app.observability.tracing import flush, get_langfuse, score
 from app.orchestrator.chat import answer
 from app.orchestrator.prompts import PROMPT_VERSION
 from app.retrieval.search import retrieve
-from evals.metrics import citation_precision, score_retrieval
+from evals.metrics import citation_precision, score_retrieval, score_tool_use
 
 EVALS_DIR = Path(__file__).parent
 KS = (1, 3, 5, 8)
@@ -114,7 +114,20 @@ async def eval_generation(items: list[dict]) -> list[dict]:
                 "invalid_citations": result.invalid_citations,
                 "latency_s": round(latency, 2),
                 "usage": result.usage,
+                "tools": [c.name for c in result.tool_calls],
+                "numeric_grounded": result.numeric_check.passed if result.numeric_check else None,
+                "ungrounded_numbers": result.numeric_check.ungrounded if result.numeric_check else [],
             }
+            if item["type"] == "calculation":
+                row.update(
+                    score_tool_use(
+                        item["expected_tool"],
+                        item["expected_args"],
+                        item["expected_numbers"],
+                        [(c.name, c.arguments) for c in result.tool_calls],
+                        result.answer,
+                    )
+                )
             if item["type"] == "answer":
                 row["citation_precision"] = citation_precision(
                     item["expected_refs"], [(c.document_key, c.ref_path) for c in cited]
@@ -181,6 +194,7 @@ def summarize(ret: list[dict], gen: list[dict]) -> dict:
     if gen:
         ans = [g for g in gen if g["type"] == "answer"]
         refs = [g for g in gen if g["type"] == "refusal"]
+        calc = [g for g in gen if g["type"] == "calculation"]
         summary["generation"] = {
             "n": len(gen),
             "correctness": _mean([g["judge"].get("correctness") for g in ans]),
@@ -190,6 +204,15 @@ def summarize(ret: list[dict], gen: list[dict]) -> dict:
             "invalid_citation_rate": _mean([float(bool(g["invalid_citations"])) for g in gen]),
             "refusal_accuracy": _mean([float(bool(g["judge"].get("refused"))) for g in refs]),
             "false_refusal_rate": _mean([float(bool(g["judge"].get("refused"))) for g in ans]),
+            "numeric_grounding_rate": _mean(
+                [float(g["numeric_grounded"]) for g in gen if g["numeric_grounded"] is not None]
+            ),
+            "tool_selection_accuracy": _mean([float(g["tool_correct"]) for g in calc]),
+            "tool_args_accuracy": _mean(
+                [float(g["args_correct"]) for g in calc if g["args_correct"] is not None]
+            ),
+            "expected_numbers_recall": _mean([g["numbers_recall"] for g in calc]),
+            "calc_correctness": _mean([g["judge"].get("correctness") for g in calc]),
             "p50_latency_s": round(statistics.median(g["latency_s"] for g in gen), 2),
             "tokens_in": sum(g["usage"].get("input", 0) for g in gen),
             "tokens_out": sum(g["usage"].get("output", 0) for g in gen),
@@ -236,7 +259,12 @@ def write_report(summary: dict, ret: list[dict], gen: list[dict], meta: dict) ->
 
 async def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--dataset", type=Path, default=EVALS_DIR / "datasets" / "phase1.jsonl")
+    p.add_argument(
+        "--dataset",
+        type=Path,
+        action="append",
+        help="JSONL dataset (repeatable); default: all files in evals/datasets",
+    )
     p.add_argument("--k", type=int, default=8, help="retrieval depth")
     p.add_argument("--generate", action="store_true", help="also generate answers and judge them (uses LLM)")
     p.add_argument("--limit", type=int)
@@ -246,9 +274,11 @@ async def main() -> int:
     logging.basicConfig(level=logging.WARNING)
     get_langfuse()
     s = get_settings()
-    items = load_dataset(args.dataset, args.limit)
+    datasets = args.dataset or sorted((EVALS_DIR / "datasets").glob("*.jsonl"))
+    items = [it for d in datasets for it in load_dataset(d, None)]
+    items = items[: args.limit] if args.limit else items
     meta = {
-        "dataset": args.dataset.name,
+        "datasets": [d.name for d in datasets],
         "items": len(items),
         "llm_model": s.llm_model,
         "embedding_model": s.embedding_model,
