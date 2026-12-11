@@ -19,6 +19,7 @@ from app.api.schemas import (
 )
 from app.db.models import Chunk, Document
 from app.db.session import get_session
+from app.llm.client import LLMQuotaExhausted
 from app.observability.tracing import flush, score
 from app.orchestrator import chat as chat_pipeline
 from app.orchestrator.chat import ChatResult
@@ -65,7 +66,12 @@ async def chat(req: ChatRequest, session: AsyncSession = Depends(get_session)):
     history = [m.model_dump() for m in req.history]
 
     if not req.stream:
-        result = await chat_pipeline.answer(session, req.question, history=history, session_id=req.session_id)
+        try:
+            result = await chat_pipeline.answer(
+                session, req.question, history=history, session_id=req.session_id
+            )
+        except LLMQuotaExhausted as e:
+            raise HTTPException(503, "Wyczerpano dzienny limit zapytań do modelu językowego.") from e
         return _response(result)
 
     async def events() -> AsyncIterator[str]:
@@ -79,6 +85,15 @@ async def chat(req: ChatRequest, session: AsyncSession = Depends(get_session)):
                     yield _sse(ev.type, ev.data)
                 elif ev.type == "done":
                     yield _sse("done", _response(ev.data).model_dump())
+        except LLMQuotaExhausted:
+            log.warning("LLM daily quota exhausted")
+            yield _sse(
+                "error",
+                {
+                    "code": "quota_exhausted",
+                    "message": "Wyczerpano dzienny limit zapytań do modelu językowego. Spróbuj później.",
+                },
+            )
         except Exception:
             log.exception("chat stream failed")
             yield _sse("error", {"message": "Wystąpił błąd podczas generowania odpowiedzi."})

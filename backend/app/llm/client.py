@@ -2,7 +2,8 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+import re
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -17,22 +18,34 @@ log = logging.getLogger(__name__)
 
 RETRYABLE = (
     litellm.RateLimitError,
-    litellm.ServiceUnavailableError,
+    litellm.ServiceUnavailableError,  # includes MidStreamFallbackError (errors while opening a stream)
     litellm.Timeout,
     litellm.InternalServerError,
 )
 MAX_ATTEMPTS = 4
+_DAILY_QUOTA_RE = re.compile(r"per ?day|PerDay", re.IGNORECASE)
 
 
-async def acompletion_with_retry(**kwargs: Any) -> Any:
-    """Retry transient provider errors (429 quota, 503 overload) with exponential backoff.
-    Only the call setup is retried: for streams, errors after the first token are not retried, so partial
-    output is never duplicated."""
+class LLMQuotaExhausted(RuntimeError):
+    """The provider's daily quota is used up; retrying within minutes won't help."""
+
+
+def _is_daily_quota(e: Exception) -> bool:
+    return isinstance(e, litellm.RateLimitError | litellm.ServiceUnavailableError) and bool(
+        _DAILY_QUOTA_RE.search(str(e))
+    )
+
+
+async def _with_retry(call: Callable[[], Awaitable[Any]]) -> Any:
+    """Retry transient provider errors (429 per-minute limits, 503 overload) with exponential backoff.
+    Daily quota errors are raised immediately as LLMQuotaExhausted."""
     delay = 2.0
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            return await litellm.acompletion(**kwargs)
+            return await call()
         except RETRYABLE as e:
+            if _is_daily_quota(e):
+                raise LLMQuotaExhausted(str(e)[:500]) from e
             if attempt == MAX_ATTEMPTS:
                 raise
             log.warning(
@@ -41,6 +54,25 @@ async def acompletion_with_retry(**kwargs: Any) -> Any:
             await asyncio.sleep(delay)
             delay *= 3
     raise AssertionError("unreachable")
+
+
+async def acompletion_with_retry(**kwargs: Any) -> Any:
+    return await _with_retry(lambda: litellm.acompletion(**kwargs))
+
+
+async def _open_stream(**kwargs: Any) -> tuple[Any, Any]:
+    """Open a stream and read its first chunk, retrying both: providers such as Gemini report quota errors
+    only when the first chunk is read. Nothing has been yielded yet, so retrying cannot duplicate output."""
+
+    async def attempt():
+        response = await litellm.acompletion(**kwargs)
+        try:
+            first = await response.__anext__()
+        except StopAsyncIteration:
+            first = None
+        return response, first
+
+    return await _with_retry(attempt)
 
 
 @dataclass
@@ -101,12 +133,19 @@ async def stream_chat(
     call_params = {"temperature": s.llm_temperature, "max_tokens": s.llm_max_tokens, **params}
     result.model = model
     with generation(name, model=model, input=messages, model_parameters=call_params, metadata=metadata) as g:
-        response = await acompletion_with_retry(
+        response, first_chunk = await _open_stream(
             model=model, messages=messages, stream=True, stream_options={"include_usage": True}, **call_params
         )
+
+        async def chunks():
+            if first_chunk is not None:
+                yield first_chunk
+            async for c in response:
+                yield c
+
         first = True
         calls: dict[int, dict] = {}
-        async for chunk in response:
+        async for chunk in chunks():
             if chunk.choices:
                 accumulate_tool_calls(calls, getattr(chunk.choices[0].delta, "tool_calls", None))
                 delta = chunk.choices[0].delta.content or ""

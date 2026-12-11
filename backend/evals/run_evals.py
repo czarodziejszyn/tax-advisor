@@ -22,7 +22,7 @@ from pathlib import Path
 
 from app.config import get_settings
 from app.db.session import get_engine, get_sessionmaker
-from app.llm.client import complete
+from app.llm.client import LLMQuotaExhausted, complete
 from app.observability.tracing import flush, get_langfuse, score
 from app.orchestrator.chat import answer
 from app.orchestrator.prompts import PROMPT_VERSION
@@ -92,7 +92,81 @@ def _parse_json(text: str) -> dict:
     return json.loads(m.group()) if m else {}
 
 
+async def _eval_item(session, item: dict, judge_model: str) -> dict:
+    t0 = time.perf_counter()
+    result = await answer(session, item["question"], session_id=f"eval-{datetime.now():%Y%m%d}")
+    latency = time.perf_counter() - t0
+    cited = [result.sources[n - 1] for n in result.cited_numbers]
+    row = {
+        "id": item["id"],
+        "type": item["type"],
+        "topic": item["topic"],
+        "difficulty": item["difficulty"],
+        "question": item["question"],
+        "answer": result.answer,
+        "trace_id": result.trace_id,
+        "cited": [c.ref_label for c in cited],
+        "invalid_citations": result.invalid_citations,
+        "latency_s": round(latency, 2),
+        "usage": result.usage,
+        "tools": [c.name for c in result.tool_calls],
+        "numeric_grounded": result.numeric_check.passed if result.numeric_check else None,
+        "ungrounded_numbers": result.numeric_check.ungrounded if result.numeric_check else [],
+    }
+    if item["type"] == "calculation":
+        row.update(
+            score_tool_use(
+                item["expected_tool"],
+                item["expected_args"],
+                item["expected_numbers"],
+                [(c.name, c.arguments) for c in result.tool_calls],
+                result.answer,
+            )
+        )
+    if item["type"] == "answer":
+        row["citation_precision"] = citation_precision(
+            item["expected_refs"], [(c.document_key, c.ref_path) for c in cited]
+        )
+    verdict_raw = await complete(
+        [
+            {
+                "role": "user",
+                "content": JUDGE_PROMPT.format(
+                    question=item["question"],
+                    key_points="\n".join(f"- {p}" for p in item["key_points"]),
+                    sources="\n".join(f"[{x.n}] {x.ref_label}: {x.text[:600]}" for x in result.sources)
+                    or "(brak)",
+                    answer=result.answer,
+                ),
+            }
+        ],
+        name="judge",
+        model=judge_model,
+        temperature=0.0,
+        max_tokens=400,
+    )
+    verdict = _parse_json(verdict_raw)
+    row["judge"] = verdict
+    if result.trace_id and verdict:
+        for name in ("correctness", "faithfulness"):
+            if isinstance(verdict.get(name), int | float):
+                score(
+                    result.trace_id,
+                    f"judge_{name}",
+                    float(verdict[name]),
+                    comment=verdict.get("reason"),
+                )
+    print(
+        f"  {item['id']}: correctness={verdict.get('correctness')} "
+        f"faithfulness={verdict.get('faithfulness')} cited={row['cited'][:3]}",
+        flush=True,
+    )
+    return row
+
+
 async def eval_generation(items: list[dict], delay: float = 0.0) -> list[dict]:
+    """Generate and judge every item. Per-item errors are recorded and skipped; a daily quota stops the run
+    (completed items are still reported)."""
     s = get_settings()
     judge_model = s.judge_model or s.llm_model
     rows = []
@@ -100,77 +174,17 @@ async def eval_generation(items: list[dict], delay: float = 0.0) -> list[dict]:
         for i, item in enumerate(items):
             if delay and i:
                 await asyncio.sleep(delay)  # stay under free-tier requests-per-minute quotas
-            t0 = time.perf_counter()
-            result = await answer(session, item["question"], session_id=f"eval-{datetime.now():%Y%m%d}")
-            latency = time.perf_counter() - t0
-            cited = [result.sources[n - 1] for n in result.cited_numbers]
-            row = {
-                "id": item["id"],
-                "type": item["type"],
-                "topic": item["topic"],
-                "difficulty": item["difficulty"],
-                "question": item["question"],
-                "answer": result.answer,
-                "trace_id": result.trace_id,
-                "cited": [c.ref_label for c in cited],
-                "invalid_citations": result.invalid_citations,
-                "latency_s": round(latency, 2),
-                "usage": result.usage,
-                "tools": [c.name for c in result.tool_calls],
-                "numeric_grounded": result.numeric_check.passed if result.numeric_check else None,
-                "ungrounded_numbers": result.numeric_check.ungrounded if result.numeric_check else [],
-            }
-            if item["type"] == "calculation":
-                row.update(
-                    score_tool_use(
-                        item["expected_tool"],
-                        item["expected_args"],
-                        item["expected_numbers"],
-                        [(c.name, c.arguments) for c in result.tool_calls],
-                        result.answer,
-                    )
+            try:
+                rows.append(await _eval_item(session, item, judge_model))
+            except LLMQuotaExhausted:
+                print(f"  daily LLM quota exhausted at {item['id']}; stopping ({i}/{len(items)} items done)")
+                break
+            except Exception as e:  # noqa: BLE001 - one bad item must not lose the run
+                print(f"  {item['id']}: ERROR {type(e).__name__}: {str(e)[:200]}")
+                rows.append(
+                    {"id": item["id"], "type": item["type"], "error": f"{type(e).__name__}: {e}"[:500]}
                 )
-            if item["type"] == "answer":
-                row["citation_precision"] = citation_precision(
-                    item["expected_refs"], [(c.document_key, c.ref_path) for c in cited]
-                )
-            verdict_raw = await complete(
-                [
-                    {
-                        "role": "user",
-                        "content": JUDGE_PROMPT.format(
-                            question=item["question"],
-                            key_points="\n".join(f"- {p}" for p in item["key_points"]),
-                            sources="\n".join(
-                                f"[{x.n}] {x.ref_label}: {x.text[:600]}" for x in result.sources
-                            )
-                            or "(brak)",
-                            answer=result.answer,
-                        ),
-                    }
-                ],
-                name="judge",
-                model=judge_model,
-                temperature=0.0,
-                max_tokens=400,
-            )
-            verdict = _parse_json(verdict_raw)
-            row["judge"] = verdict
-            if result.trace_id and verdict:
-                for name in ("correctness", "faithfulness"):
-                    if isinstance(verdict.get(name), int | float):
-                        score(
-                            result.trace_id,
-                            f"judge_{name}",
-                            float(verdict[name]),
-                            comment=verdict.get("reason"),
-                        )
-            rows.append(row)
-            print(
-                f"  {item['id']}: correctness={verdict.get('correctness')} "
-                f"faithfulness={verdict.get('faithfulness')} cited={row['cited'][:3]}",
-                flush=True,
-            )
+                await session.rollback()
     return rows
 
 
@@ -193,12 +207,15 @@ def summarize(ret: list[dict], gen: list[dict]) -> dict:
         for r in ret:
             by_topic[r["topic"]].append(float(r["hit@5"]))
         summary["retrieval"]["hit@5_by_topic"] = {t: _mean(v) for t, v in sorted(by_topic.items())}
+    errors = [g for g in gen if "error" in g]
+    gen = [g for g in gen if "error" not in g]
     if gen:
         ans = [g for g in gen if g["type"] == "answer"]
         refs = [g for g in gen if g["type"] == "refusal"]
         calc = [g for g in gen if g["type"] == "calculation"]
         summary["generation"] = {
             "n": len(gen),
+            "errors": len(errors),
             "correctness": _mean([g["judge"].get("correctness") for g in ans]),
             "faithfulness": _mean([g["judge"].get("faithfulness") for g in ans]),
             "citation_precision": _mean([g.get("citation_precision") for g in ans]),

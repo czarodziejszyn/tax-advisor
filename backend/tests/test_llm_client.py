@@ -64,3 +64,45 @@ async def test_retry_on_rate_limit(monkeypatch):
     monkeypatch.setattr(client.asyncio, "sleep", no_sleep)
     assert await client.acompletion_with_retry(model="m", messages=[]) == "ok"
     assert calls["n"] == 3
+
+
+async def test_daily_quota_fails_fast_and_first_chunk_errors_are_retried(monkeypatch):
+    import pytest
+
+    async def no_sleep(_):
+        pass
+
+    monkeypatch.setattr(client.asyncio, "sleep", no_sleep)
+
+    async def daily(**kwargs):
+        raise litellm.RateLimitError("Generate content requests per day limit exceeded", "gemini", "m")
+
+    monkeypatch.setattr(litellm, "acompletion", daily)
+    with pytest.raises(client.LLMQuotaExhausted):
+        await client.acompletion_with_retry(model="m", messages=[])
+
+    attempts = {"n": 0}
+
+    class Stream:
+        def __init__(self, fail):
+            self.fail, self.sent = fail, False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if self.fail:
+                raise litellm.RateLimitError("per minute", "gemini", "m")
+            if self.sent:
+                raise StopAsyncIteration
+            self.sent = True
+            return NS(choices=[NS(delta=NS(content="ok", tool_calls=None))], usage=None)
+
+    async def flaky_stream(**kwargs):
+        attempts["n"] += 1
+        return Stream(fail=attempts["n"] == 1)  # first stream fails when its first chunk is read
+
+    monkeypatch.setattr(litellm, "acompletion", flaky_stream)
+    res = StreamResult()
+    assert [d async for d in stream_chat([], name="t", result=res)] == ["ok"]
+    assert attempts["n"] == 2
