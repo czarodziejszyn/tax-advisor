@@ -35,9 +35,15 @@ def parse_number(raw: str, mult: str | None = None) -> Decimal | None:
     return value * _MULTIPLIERS.get((mult or "").lower(), 1)
 
 
-def _extract(regex: re.Pattern, text: str) -> list[tuple[str, Decimal]]:
+# Numbers that are part of legal references ("art. 22 ust. 9 pkt 3", "Dz. U. poz. 1578") are not values.
+_REF_PREFIX_RE = re.compile(r"(?:\b(?:art|ust|pkt|lit|poz|nr|par)\.?|§)\s*$", re.IGNORECASE)
+
+
+def _extract(regex: re.Pattern, text: str, *, skip_refs: bool = False) -> list[tuple[str, Decimal]]:
     out = []
     for m in regex.finditer(text):
+        if skip_refs and _REF_PREFIX_RE.search(text[max(0, m.start() - 8) : m.start()]):
+            continue
         v = parse_number(m.group("num"), m.groupdict().get("mult"))
         if v is not None:
             out.append((m.group(0).strip(), v))
@@ -61,7 +67,7 @@ def _values_from_json(obj) -> list[Decimal]:
         if v is not None:
             vals.append(v)
         else:  # numbers inside notes/sources text
-            vals += [v for _, v in _extract(BARE_RE, obj)]
+            vals += [v for _, v in _extract(BARE_RE, obj, skip_refs=True)]
     return vals
 
 
@@ -75,7 +81,7 @@ class NumericCheck:
 def allowed_values(*, texts: list[str], tool_results: list[dict]) -> set[Decimal]:
     allowed: set[Decimal] = set()
     for t in texts:
-        allowed |= {v for _, v in _extract(BARE_RE, t)}
+        allowed |= {v for _, v in _extract(BARE_RE, t, skip_refs=True)}
     for res in tool_results:
         for v in _values_from_json(res):
             allowed.add(v)

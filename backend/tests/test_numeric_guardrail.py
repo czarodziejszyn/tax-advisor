@@ -36,3 +36,8 @@ def test_flags_invented_numbers():
 
 def test_article_numbers_are_not_checked():
     assert check_numbers("Zgodnie z art. 30c ust. 2 pkt 1 [3].", texts=[], tool_results=[]).checked == 0
+
+
+def test_numbers_in_legal_references_do_not_ground_values():
+    res = check_numbers("Składka wynosi 9 %.", texts=["zgodnie z art. 22 ust. 9 pkt 3"], tool_results=[])
+    assert not res.passed
