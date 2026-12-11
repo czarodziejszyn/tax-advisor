@@ -58,6 +58,7 @@ variable "app_settings" {
     EMBEDDING_MODEL = "local/intfloat/multilingual-e5-small"
     EMBEDDING_DIM   = "384"
     RERANK_MODEL    = "local/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
+    HF_HUB_OFFLINE  = "1" # models are baked into the image; skip Hugging Face lookups on cold start
   }
 }
 
