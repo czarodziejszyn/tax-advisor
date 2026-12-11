@@ -6,8 +6,11 @@ Answers are grounded in the current consolidated texts of Polish tax acts and ci
 
 > Not tax advice. See [ARCHITECTURE.md](ARCHITECTURE.md) for the full design and roadmap.
 
-**Status: phase 1 (foundation)**: ingestion of *ustawa o PIT* and *ustawa o ryczałcie*, hybrid retrieval,
-`/api/chat` with citations (SSE streaming), Langfuse tracing, 50-question eval set.
+**Status: phase 2 (calculators)**
+- Phase 1: ingestion of *ustawa o PIT* and *ustawa o ryczałcie*, hybrid retrieval, `/api/chat` with citations
+  (SSE streaming), Langfuse tracing, 50-question eval set.
+- Phase 2: deterministic tax calculators that the assistant calls as tools, versioned 2026 rules, and a
+  numeric grounding guardrail.
 
 ## How it works
 
@@ -15,8 +18,9 @@ Answers are grounded in the current consolidated texts of Polish tax acts and ci
 ISAP (Sejm ELI API) PDF ──► layout-aware parser ──► art./ust./pkt chunks ──► embeddings + stemmed tsvector
                                                                                     │ Postgres + pgvector
 question ──► query analysis ──► vector ┐                                            │
-             (refs, act hints,  lexical├─► RRF fusion ─► (rerank) ─► top-k ─► LLM (LiteLLM) ─► answer [n]
-              concepts, glossary) refs ┘                                                         + sources
+             (refs, act hints,  lexical├─► RRF fusion ─► (rerank) ─► top-k ─► LLM (LiteLLM) ◄──► calculators
+              concepts, glossary) refs ┘                                            │       (rules/2026.yaml)
+                                                         numeric guardrail ◄── answer [n] + sources
 ```
 
 - **Parsing**: Kancelaria Sejmu PDFs are parsed from font sizes and positions. Headers, sidebars and footnotes
@@ -30,6 +34,14 @@ question ──► query analysis ──► vector ┐                          
   with an optional cross-encoder reranker.
 - **Generation**: provider-agnostic via LiteLLM. Answers must cite `[n]`; citations are parsed and invalid ones
   flagged.
+- **Calculators** (`app/tools/`): JDG tax-form comparison (skala / liniowy / ryczałt with ZUS stages and the
+  health contribution), ZUS contributions, umowa zlecenie (student, youth relief, overlapping insurance titles),
+  umowa o dzieło (50% author costs with annual limit), VAT exemption limit. They use `Decimal` and Polish
+  rounding rules. Parameters live in `rules/<year>.yaml` with a legal source for every value, and each result
+  reports the parameters and sources it used. The LLM calls them as tools: the prompt forbids it from doing
+  its own arithmetic, and tool schemas are derived from the Pydantic inputs.
+- **Numeric guardrail**: every money amount and percentage in an answer must match a calculator result, a
+  retrieved provision or the user's question. Otherwise the answer carries a warning and a Langfuse score.
 - **Observability**: Langfuse traces (retrieval → generation), prompt version on every trace, user feedback
   and judge scores attached to traces. Tracing is a no-op when keys aren't set.
 
@@ -53,8 +65,18 @@ curl -N localhost:8000/api/chat -H 'content-type: application/json' \
   -d '{"question": "Jaka stawka ryczałtu przysługuje programiście?"}'
 ```
 
-SSE events: `sources` → `token`… → `done` (full answer, cited sources, `trace_id`). Use `"stream": false` for
-plain JSON. Other endpoints: `GET /api/sources/{chunk_id}`, `POST /api/feedback`, `GET /health/ready`.
+SSE events: `sources` → `token` / `tool_call` / `tool_result`… → `done` (full answer, cited sources, tool calls,
+`numeric_check`, `warnings`, `trace_id`). Use `"stream": false` for plain JSON.
+
+Calculators can also be called directly:
+
+```bash
+curl localhost:8000/api/calculate        # list + input schemas
+curl localhost:8000/api/calculate/jdg-tax-forms -H 'content-type: application/json' \
+  -d '{"revenue": 240000, "costs": 20000, "ryczalt_rate": 0.12}'
+```
+
+Other endpoints: `GET /api/sources/{chunk_id}`, `POST /api/feedback`, `GET /health/ready`.
 
 Without any API keys you can still run ingestion and retrieval with local embeddings:
 `uv sync --extra local` and `EMBEDDING_MODEL=local/intfloat/multilingual-e5-small EMBEDDING_DIM=384`
@@ -67,9 +89,13 @@ uv run python -m evals.run_evals              # retrieval: hit@k, recall, MRR (n
 uv run python -m evals.run_evals --generate   # + answers, citation precision, LLM-as-judge
 ```
 
-Dataset: [`backend/evals/datasets/phase1.jsonl`](backend/evals/datasets/phase1.jsonl). It has 47 questions
-with expected provisions and key points, plus 3 refusal cases (out of scope, tax evasion, off-topic). Every
-expected provision is verified against the parsed acts by a test.
+Datasets (all files in `backend/evals/datasets/` are evaluated by default):
+- [`phase1.jsonl`](backend/evals/datasets/phase1.jsonl): 47 questions with expected provisions and key points,
+  plus 3 refusal cases (out of scope, tax evasion, off-topic). Every expected provision is verified against the
+  parsed acts by a test.
+- [`phase2_calc.jsonl`](backend/evals/datasets/phase2_calc.jsonl): 11 calculation questions with the expected
+  tool, arguments and figures, including one that should trigger a clarifying question. Metrics: tool selection
+  and argument accuracy, recall of expected numbers in the answer, numeric grounding rate.
 
 Phase-1 retrieval baseline (local `multilingual-e5-small`, no reranker, k=8):
 
@@ -98,9 +124,12 @@ backend/
     db/             SQLAlchemy models, async session
     ingestion/      ISAP download, PDF layout parser, structure parser, chunker, loader CLI
     retrieval/      Polish stemming, query analysis, hybrid search + RRF
-    orchestrator/   prompts, answer pipeline, citation parsing
+    orchestrator/   prompts, answer pipeline (LLM ↔ tools loop), citation parsing
+    tools/          tax calculators + tool registry
+    guardrails/     numeric grounding
     llm/            LiteLLM chat + embeddings (hosted / local / fake)
     observability/  Langfuse wrapper
+  rules/            versioned tax parameters (2026.yaml), each with its legal source
   alembic/          migrations (pgvector, HNSW, GIN)
   evals/            dataset, metrics, runner
   tests/            unit, API, parser regression on real acts, Postgres integration
@@ -113,4 +142,9 @@ docker-compose.yml  Postgres + pgvector, API
   supports an `as_of` date, but historical versions aren't ingested yet.
 - Future-dated amendments are dropped. Their effective dates live in footnotes, which aren't parsed yet.
 - Tables are flattened into `a | b | c` rows. Subscripts are lost (for example "CO₂").
-- Only output-side citation checks so far. Guardrails and calculators come in phases 2–3.
+- Calculators use an annual model: one ZUS stage for the whole year, even income, no other income sources or
+  reliefs. The assumptions are returned with every result.
+- Some 2026 parameters (ZUS bases, health-contribution amounts, VAT limit, liniowy health-deduction limit) were
+  cross-checked in secondary sources and are marked `source_kind: secondary` in `rules/2026.yaml`. Verify them
+  against Monitor Polski / zus.pl before relying on them.
+- Input guardrails (PII redaction, scope classification, prompt injection) come in phase 3.

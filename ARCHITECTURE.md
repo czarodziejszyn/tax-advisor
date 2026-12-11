@@ -123,15 +123,16 @@ chunks(id, document_id, ref_path, ref_label, text, text_lemmas tsvector, embeddi
 ### 4.2 Calculators (deterministic tools)
 - Rules in `rules/<year>.yaml` (rates, thresholds, ZUS bases, health contribution rules, KUP limits), each value
   with a source reference. Calculators are pure Python, 100% unit-tested against hand-checked cases.
-- Tools exposed to the LLM:
-  - `compare_jdg_tax_forms(profile)` — skala vs liniowy vs ryczałt, incl. ZUS + zdrowotna, net result
-  - `calc_zus_jdg(stage, year)`
-  - `calc_umowa_zlecenie(gross, age, student, other_titles)` — contributions, PIT, net
-  - `calc_umowa_o_dzielo(gross, author_rights_share)` — KUP 20/50%, PIT, net
-  - `compare_contract_types(gross_cost_to_client)` — B2B vs zlecenie vs dzieło
-  - `vat_exemption_check(revenue, activities)`
-  - `tax_deadlines(year, profile)`
-- The LLM never computes numbers itself.
+- Tools exposed to the LLM (implemented in phase 2 unless marked):
+  - `compare_jdg_tax_forms`: skala vs liniowy vs ryczałt, incl. ZUS + zdrowotna, net result
+  - `calc_zus_jdg`: monthly social contributions per stage + minimum health contribution
+  - `calc_umowa_zlecenie`: contributions, PIT advance, net (student, youth relief, overlapping titles)
+  - `calc_umowa_o_dzielo`: KUP 20/50% with annual limit, PIT advance, net
+  - `vat_exemption_check`: art. 113 limit, prorated for a mid-year start
+  - `compare_contract_types`, `tax_deadlines`: planned
+- Tool JSON schemas are derived from the Pydantic input models (one source of truth for LLM and REST).
+  Each result returns `parametry` (values used) and `zrodla` (their legal sources).
+- The LLM never computes numbers itself; the orchestrator runs a streaming LLM ↔ tool loop (max 3 tool rounds).
 
 ### 4.3 Guardrails
 **Input**
@@ -203,7 +204,9 @@ tax-advisor/
 ## 6. Roadmap
 1. **Foundation** ✅: repo skeleton, docker-compose, Postgres+pgvector schema, ingestion of ustawa o PIT + ryczałt,
    hybrid retrieval, basic `/chat` with citations, Langfuse tracing, 50-question eval set, CI (lint + tests).
-2. **Calculators** — rules YAML, JDG + zlecenie + dzieło calculators as tools, numeric guardrail.
+2. **Calculators** ✅: rules YAML, JDG (skala/liniowy/ryczałt), ZUS, zlecenie, dzieło and VAT-limit calculators
+   as LLM tools and REST endpoints, numeric guardrail, calculation eval set. Deferred: `tax_deadlines`,
+   `compare_contract_types`.
 3. **Guardrails & KB expansion** — PII, scope, injection, citation verification; VAT, ZUS, Kodeks cywilny, EUREKA, objaśnienia.
 4. **Frontend** — chat UI, citation panel, profile, calculator pages.
 5. **Cloud & LLMOps** — Terraform on Azure, CI eval gate, feedback loop, dashboards, README with eval results.
