@@ -12,6 +12,7 @@ from app.api.schemas import (
     ChatRequest,
     ChatResponse,
     FeedbackRequest,
+    GuardOut,
     LegalRefCheckOut,
     NumericCheckOut,
     SourceDetail,
@@ -51,6 +52,9 @@ def _response(result: ChatResult) -> ChatResponse:
         numeric_check=NumericCheckOut(**asdict(result.numeric_check)) if result.numeric_check else None,
         legal_ref_check=LegalRefCheckOut(**asdict(result.legal_ref_check))
         if result.legal_ref_check
+        else None,
+        guard=GuardOut(label=result.guard.label.value, reason=result.guard.reason, source=result.guard.source)
+        if result.guard
         else None,
         warnings=result.warnings,
         disclaimer=result.disclaimer,

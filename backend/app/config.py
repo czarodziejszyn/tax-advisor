@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     rerank_model: str = ""
     rerank_candidates: int = 30  # fused candidates passed to the reranker
 
+    # Small fast model for the input guard (scope / evasion / injection); empty = heuristics only
+    guard_model: str = ""
+
     # LLM-as-judge for evals; ideally a different model family than the generator (self-preference bias)
     judge_model: str = ""
 

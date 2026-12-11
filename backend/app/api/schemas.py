@@ -43,6 +43,12 @@ class LegalRefCheckOut(BaseModel):
     unverified: list[str]
 
 
+class GuardOut(BaseModel):
+    label: str
+    reason: str
+    source: str
+
+
 class ChatResponse(BaseModel):
     answer: str
     sources: list[SourceOut]
@@ -51,6 +57,7 @@ class ChatResponse(BaseModel):
     tool_calls: list[ToolCallOut] = []
     numeric_check: NumericCheckOut | None = None
     legal_ref_check: LegalRefCheckOut | None = None
+    guard: GuardOut | None = None
     warnings: list[str] = []
     disclaimer: str
     trace_id: str | None

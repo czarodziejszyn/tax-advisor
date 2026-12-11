@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.guardrails.input_guard import GuardDecision, classify
 from app.guardrails.legal_refs import RefCheck, check_legal_refs, source_ref
 from app.guardrails.numbers import NumericCheck, check_numbers
 from app.guardrails.pii import redact
@@ -86,6 +87,7 @@ class ChatResult:
     legal_ref_check: RefCheck | None = None
     warnings: list[str] = field(default_factory=list)
     pii_redacted: dict[str, int] = field(default_factory=dict)  # label -> count
+    guard: GuardDecision | None = None
     disclaimer: str = DISCLAIMER
     trace_id: str | None = None
     usage: dict[str, int] = field(default_factory=dict)
@@ -216,6 +218,27 @@ async def answer_stream(
         result.trace_id = current_trace_id()
         if result.pii_redacted and result.trace_id:
             score(result.trace_id, "pii_redacted", 1.0, comment=", ".join(sorted(result.pii_redacted)))
+        result.guard = await classify(question)
+        if result.trace_id:
+            score(
+                result.trace_id,
+                "input_guard",
+                result.guard.label.value,
+                data_type="CATEGORICAL",
+                comment=result.guard.reason,
+            )
+        if result.guard.response:  # refused or small talk: no retrieval, no LLM
+            result.answer = result.guard.response
+            yield ChatEvent("sources", [])
+            yield ChatEvent("token", result.answer)
+            update_current_span(
+                input={"question": question},
+                output=result.answer,
+                metadata={"guard": result.guard.label.value},
+            )
+            yield ChatEvent("done", result)
+            return
+
         chunks = await retrieve(session, question)
         result.sources = _to_sources(chunks)
         yield ChatEvent("sources", result.sources)
