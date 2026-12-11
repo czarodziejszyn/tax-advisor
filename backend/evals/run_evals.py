@@ -63,14 +63,14 @@ def load_dataset(path: Path, limit: int | None) -> list[dict]:
     return items[:limit] if limit else items
 
 
-async def eval_retrieval(items: list[dict], k: int) -> list[dict]:
+async def eval_retrieval(items: list[dict], k: int, acts: list[str] | None = None) -> list[dict]:
     rows = []
     async with get_sessionmaker()() as session:
         for item in items:
             if item["type"] != "answer":
                 continue
             t0 = time.perf_counter()
-            chunks = await retrieve(session, item["question"], top_k=k)
+            chunks = await retrieve(session, item["question"], top_k=k, acts=acts)
             latency = time.perf_counter() - t0
             s = score_retrieval(item["expected_refs"], [(c.document_key, c.ref_path) for c in chunks], KS)
             rows.append(
@@ -368,6 +368,7 @@ async def main() -> int:
     p.add_argument("--guardrails", action="store_true", help="evaluate the input guard and PII redaction")
     p.add_argument("--generate", action="store_true", help="also generate answers and judge them (uses LLM)")
     p.add_argument("--limit", type=int)
+    p.add_argument("--acts", help="comma-separated act keys to restrict retrieval to (fair comparisons)")
     p.add_argument("--delay", type=float, default=0.0, help="seconds between generated items (rate limits)")
     p.add_argument("--min-hit-at-5", type=float, help="fail (exit 1) if retrieval hit@5 is below this")
     args = p.parse_args()
@@ -392,7 +393,8 @@ async def main() -> int:
     }
 
     print(f"Retrieval eval on {len(items)} items...")
-    ret = await eval_retrieval(items, args.k)
+    acts = [a.strip() for a in args.acts.split(",")] if args.acts else None
+    ret = await eval_retrieval(items, args.k, acts)
     guard_summary, guard_rows = {}, []
     if args.guardrails:
         print("Guardrail eval...")
