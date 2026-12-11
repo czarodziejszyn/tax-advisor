@@ -74,6 +74,7 @@ async def eval_retrieval(items: list[dict], k: int) -> list[dict]:
             rows.append(
                 {
                     "id": item["id"],
+                    "split": item.get("split", "dev"),
                     "topic": item["topic"],
                     "difficulty": item["difficulty"],
                     "expected": item["expected_refs"],
@@ -207,6 +208,17 @@ def summarize(ret: list[dict], gen: list[dict]) -> dict:
         for r in ret:
             by_topic[r["topic"]].append(float(r["hit@5"]))
         summary["retrieval"]["hit@5_by_topic"] = {t: _mean(v) for t, v in sorted(by_topic.items())}
+        # dev = used for tuning; test = held-out (never tuned on) -> the honest number
+        for split in sorted({r["split"] for r in ret}):
+            rows = [r for r in ret if r["split"] == split]
+            summary["retrieval"][f"split_{split}"] = {
+                "n": len(rows),
+                "hit@1": _mean([float(r["hit@1"]) for r in rows]),
+                "hit@5": _mean([float(r["hit@5"]) for r in rows]),
+                "mrr": _mean(
+                    [1 / r["first_relevant_rank"] if r["first_relevant_rank"] else 0.0 for r in rows]
+                ),
+            }
     errors = [g for g in gen if "error" in g]
     gen = [g for g in gen if "error" not in g]
     if gen:

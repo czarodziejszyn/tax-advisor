@@ -69,8 +69,9 @@ def test_eval_dataset_refs_exist():
 
     from evals.metrics import parse_ref
 
-    path = get_settings().data_dir.parent / "evals" / "datasets" / "phase1.jsonl"
-    for line in path.read_text().splitlines():
+    datasets = get_settings().data_dir.parent / "evals" / "datasets"
+    lines = [ln for p in ("phase1.jsonl", "holdout.jsonl") for ln in (datasets / p).read_text().splitlines()]
+    for line in lines:
         item = json.loads(line)
         for ref in item["expected_refs"]:
             act, art, ust, pkt = parse_ref(ref)
