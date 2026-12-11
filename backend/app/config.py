@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     embedding_batch_size: int = 50
 
     rerank_model: str = ""
+    rerank_candidates: int = 30  # fused candidates passed to the reranker
 
     # LLM-as-judge for evals; ideally a different model family than the generator (self-preference bias)
     judge_model: str = ""

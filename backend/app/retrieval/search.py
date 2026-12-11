@@ -1,9 +1,11 @@
 """Hybrid retrieval: pgvector (semantic) + full-text over stemmed Polish (lexical) + exact article lookup,
 fused with Reciprocal Rank Fusion, optionally reranked with a cross-encoder."""
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import date
+from functools import lru_cache
 
 import litellm
 from sqlalchemy import Select, and_, func, literal, or_, select, text
@@ -133,15 +135,33 @@ async def _load(session: AsyncSession, ids: list[int]) -> dict[int, RetrievedChu
     }
 
 
+@lru_cache(maxsize=1)
+def _local_cross_encoder(name: str):
+    from sentence_transformers import CrossEncoder
+
+    return CrossEncoder(name, device="cpu", max_length=512)
+
+
+def _local_rerank_scores(name: str, query: str, docs: list[str]) -> list[float]:
+    return [float(x) for x in _local_cross_encoder(name).predict([(query, d) for d in docs], batch_size=16)]
+
+
 async def _rerank(query: str, chunks: list[RetrievedChunk], top_k: int) -> list[RetrievedChunk]:
+    """Cross-encoder rerank: `local/<huggingface-id>` runs in-process (sentence-transformers), anything else
+    goes through LiteLLM (e.g. `cohere/rerank-v3.5`)."""
     model = get_settings().rerank_model
-    resp = await litellm.arerank(
-        model=model, query=query, documents=[f"{c.ref_label}\n{c.text}" for c in chunks], top_n=top_k
-    )
+    docs = [f"{c.ref_label}\n{c.text}" for c in chunks]
+    if model.startswith("local/"):
+        scores = await asyncio.to_thread(_local_rerank_scores, model.removeprefix("local/"), query, docs)
+        order = sorted(range(len(chunks)), key=lambda i: -scores[i])[:top_k]
+        results = [(i, scores[i]) for i in order]
+    else:
+        resp = await litellm.arerank(model=model, query=query, documents=docs, top_n=top_k)
+        results = [(r["index"], float(r["relevance_score"])) for r in resp.results]
     out = []
-    for r in resp.results:
-        c = chunks[r["index"]]
-        c.score = float(r["relevance_score"])
+    for idx, score in results:
+        c = chunks[idx]
+        c.score = score
         c.ranks["rerank"] = len(out) + 1
         out.append(c)
     return out
@@ -185,7 +205,7 @@ async def retrieve(
     fused = rrf_fuse(
         rankings, k=s.rrf_k, weights={"exact_ref": EXACT_REF_WEIGHT, "concept_ref": CONCEPT_REF_WEIGHT}
     )
-    pool_size = max(top_k * 3, 20) if s.rerank_model else top_k
+    pool_size = max(top_k, s.rerank_candidates) if s.rerank_model else top_k
     pool = fused[:pool_size]
     loaded = await _load(session, [cid for cid, _, _ in pool])
     chunks = []
