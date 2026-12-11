@@ -143,3 +143,14 @@ def test_vat_limit_prorated_and_exceeded():
 def test_unsupported_year():
     with pytest.raises(UnsupportedYear):
         get_rules(2019)
+
+
+def test_zus_tool_without_revenue():
+    from app.tools.zus import ZusInput, calc_zus_jdg
+
+    res = calc_zus_jdg(ZusInput())
+    assert res["skladki_spoleczne_razem_miesiecznie"] == D("1926.76")
+    assert res["minimalna_skladka_zdrowotna_miesiecznie"] == D("432.54")
+    assert res["skladka_zdrowotna_ryczalt_do_60000_zl_miesiecznie"] == D("498.35")
+    start = calc_zus_jdg(ZusInput(zus_stage=ZusStage.ULGA_NA_START))
+    assert start["skladki_spoleczne_razem_miesiecznie"] == 0

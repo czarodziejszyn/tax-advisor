@@ -137,6 +137,7 @@ async def test_calculate_endpoints(client):
     listing = (await client.get("/api/calculate")).json()
     assert {c["slug"] for c in listing} == {
         "jdg-tax-forms",
+        "zus-jdg",
         "umowa-zlecenie",
         "umowa-o-dzielo",
         "vat-exemption",

@@ -8,7 +8,9 @@ monthly minimums (January 2026 still uses the previous year's minimum).
 from decimal import Decimal
 from enum import StrEnum
 
-from app.tools.rules import Rules, money
+from pydantic import BaseModel, Field
+
+from app.tools.rules import Rules, get_rules, money
 
 
 class ZusStage(StrEnum):
@@ -90,3 +92,43 @@ def annual_health(
         return money(monthly * 12)
     rate = r.d("health.scale_rate") if form == TaxForm.SKALA else r.d("health.linear_rate")
     return max(money(max(income, Decimal(0)) * rate), annual_minimum_health(r))
+
+
+class ZusInput(BaseModel):
+    """Miesięczne składki ZUS przedsiębiorcy (JDG) i minimalna składka zdrowotna."""
+
+    year: int = Field(2026, description="Rok podatkowy")
+    zus_stage: ZusStage = Field(
+        ZusStage.PELNY, description="Etap ZUS: ulga_na_start, preferencyjny, maly_zus_plus, pelny"
+    )
+    sickness_insurance: bool = Field(True, description="Czy opłaca dobrowolne ubezpieczenie chorobowe")
+    prior_year_income: Decimal | None = Field(
+        None, ge=0, description="Dochód z poprzedniego roku (tylko Mały ZUS Plus)"
+    )
+
+
+def calc_zus_jdg(inp: ZusInput) -> dict:
+    r = get_rules(inp.year)
+    base = social_base(r, inp.zus_stage, prior_year_income=inp.prior_year_income)
+    monthly = monthly_social(r, base, sickness=inp.sickness_insurance)
+    total = money(sum(monthly.values()))
+    notes = [
+        "Składka zdrowotna zależy od formy opodatkowania i dochodu/przychodu; podano minimum dla skali "
+        "i liniowego. Dla ryczałtu zależy od progu przychodów."
+    ]
+    if inp.zus_stage == ZusStage.ULGA_NA_START:
+        notes.append("Ulga na start (6 miesięcy): brak składek społecznych, płatna tylko składka zdrowotna.")
+    _, ryczalt_low = ryczalt_health_monthly(r, Decimal(0))
+    return {
+        "rok": inp.year,
+        "etap": inp.zus_stage.value,
+        "podstawa_miesieczna": base,
+        "skladki_spoleczne_miesiecznie": monthly,
+        "skladki_spoleczne_razem_miesiecznie": total,
+        "skladki_spoleczne_rocznie": money(total * 12),
+        "minimalna_skladka_zdrowotna_miesiecznie": r.d("health.monthly_minimum"),
+        "skladka_zdrowotna_ryczalt_do_60000_zl_miesiecznie": ryczalt_low,
+        "uwagi": notes,
+        "parametry": r.parameters(),
+        "zrodla": r.sources(),
+    }

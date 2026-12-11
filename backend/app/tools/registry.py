@@ -18,6 +18,7 @@ from app.tools.contracts import DzieloInput, ZlecenieInput, calc_umowa_o_dzielo,
 from app.tools.jdg import JdgInput, compare_jdg_tax_forms
 from app.tools.rules import UnsupportedYear
 from app.tools.vat import VatInput, vat_exemption_check
+from app.tools.zus import ZusInput, calc_zus_jdg
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,15 @@ TOOLS: dict[str, Tool] = {
             "wybór formy opodatkowania lub ile zapłaci.",
             JdgInput,
             compare_jdg_tax_forms,
+        ),
+        Tool(
+            "calc_zus_jdg",
+            "zus-jdg",
+            "Oblicza miesięczne składki ZUS przedsiębiorcy (emerytalna, rentowa, chorobowa, wypadkowa, "
+            "Fundusz Pracy) dla etapu: ulga na start, preferencyjny ZUS, Mały ZUS Plus, pełny ZUS, "
+            "oraz minimalną składkę zdrowotną. Nie wymaga przychodu.",
+            ZusInput,
+            calc_zus_jdg,
         ),
         Tool(
             "calc_umowa_zlecenie",
