@@ -146,3 +146,37 @@ async def test_calculate_endpoints(client):
     assert r.status_code == 200 and r.json()["netto"] == "3611.67"
     assert (await client.post("/api/calculate/umowa-zlecenie", json={"gross": -1})).status_code == 422
     assert (await client.post("/api/calculate/nope", json={})).status_code == 404
+
+
+async def test_pii_is_redacted_before_retrieval_and_llm(monkeypatch):
+    seen = {}
+
+    async def fake_retrieve(session, question, **kw):
+        seen["retrieval"] = question
+        return [_chunk(1, "art. 30c ust. 1 ustawy o PIT")]
+
+    async def fake_stream(messages, *, name, result, **kw):
+        seen["llm"] = json.dumps(messages, ensure_ascii=False)
+        result.text = "OK"
+        yield "OK"
+
+    async def no_db():
+        yield None
+
+    monkeypatch.setattr(chat_module, "retrieve", fake_retrieve)
+    monkeypatch.setattr(chat_module, "stream_chat", fake_stream)
+    app.dependency_overrides[get_session] = no_db
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(
+            "/api/chat",
+            json={
+                "question": "Mój PESEL 90010112349 i mail jan@example.com — jaka stawka liniowa?",
+                "history": [{"role": "user", "content": "tel. 600 123 456"}],
+                "stream": False,
+            },
+        )
+    app.dependency_overrides.clear()
+    for where in ("retrieval", "llm"):
+        assert "90010112349" not in seen[where] and "jan@example.com" not in seen[where]
+    assert "600 123 456" not in seen["llm"] and "[TELEFON]" in seen["llm"]
+    assert "dane osobowe" in r.json()["warnings"][0]

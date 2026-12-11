@@ -9,6 +9,7 @@ from typing import Any, Literal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.guardrails.numbers import NumericCheck, check_numbers
+from app.guardrails.pii import redact
 from app.llm.client import StreamResult, stream_chat
 from app.observability.tracing import (
     current_trace_id,
@@ -23,6 +24,19 @@ from app.tools.registry import llm_tools, run_tool
 
 _CITATION_RE = re.compile(r"\[(\d{1,2})\]")
 MAX_TOOL_ROUNDS = 3  # LLM turns that may call tools; the next turn must answer
+
+PII_WARNING = (
+    "Usunięto z pytania dane osobowe ({types}) — nie są potrzebne do odpowiedzi i nie zostały przekazane "
+    "do modelu językowego."
+)
+PII_LABELS = {
+    "PESEL": "PESEL",
+    "NIP": "NIP",
+    "IBAN": "numer konta",
+    "EMAIL": "e-mail",
+    "TELEFON": "telefon",
+    "DOWOD": "numer dowodu",
+}
 
 NUMERIC_WARNING = (
     "Uwaga: nie udało się potwierdzić w przepisach ani w wynikach kalkulatora następujących liczb: {nums}. "
@@ -65,6 +79,7 @@ class ChatResult:
     tool_calls: list[ToolCall] = field(default_factory=list)
     numeric_check: NumericCheck | None = None
     warnings: list[str] = field(default_factory=list)
+    pii_redacted: dict[str, int] = field(default_factory=dict)  # label -> count
     disclaimer: str = DISCLAIMER
     trace_id: str | None = None
     usage: dict[str, int] = field(default_factory=dict)
@@ -155,6 +170,27 @@ async def _generate(messages: list[dict], result: ChatResult) -> AsyncIterator[C
             )
 
 
+def _redact_inputs(
+    question: str, history: list[dict] | None, result: ChatResult
+) -> tuple[str, list[dict] | None]:
+    r = redact(question)
+    found = dict(r.found)
+    clean_history = None
+    if history:
+        clean_history = []
+        for m in history:
+            hr = redact(m.get("content", ""))
+            for k, v in hr.found.items():
+                found[k] = found.get(k, 0) + v
+            clean_history.append({**m, "content": hr.text})
+    result.pii_redacted = found
+    if found:
+        result.warnings.append(
+            PII_WARNING.format(types=", ".join(PII_LABELS.get(k, k) for k in sorted(found)))
+        )
+    return r.text, clean_history
+
+
 @observe(name="chat", capture_input=False, capture_output=False)
 async def answer_stream(
     session: AsyncSession,
@@ -166,10 +202,14 @@ async def answer_stream(
 ) -> AsyncIterator[ChatEvent]:
     """Stream events: `sources`, then `token` / `tool_call` / `tool_result` (interleaved), then `done`."""
     result = result or ChatResult()
+    # PII never leaves this function unredacted: not to retrieval, the LLM, nor the trace.
+    question, history = _redact_inputs(question, history, result)
     with propagate_attributes(
         session_id=session_id, metadata={"prompt_version": PROMPT_VERSION}, trace_name="chat"
     ):
         result.trace_id = current_trace_id()
+        if result.pii_redacted and result.trace_id:
+            score(result.trace_id, "pii_redacted", 1.0, comment=", ".join(sorted(result.pii_redacted)))
         chunks = await retrieve(session, question)
         result.sources = _to_sources(chunks)
         yield ChatEvent("sources", result.sources)
