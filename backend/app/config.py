@@ -12,11 +12,11 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+psycopg://tax:tax@localhost:5432/tax_advisor"
 
-    llm_model: str = "gemini/gemini-2.5-flash"
+    llm_model: str = "gemini/gemini-3.5-flash"
     llm_temperature: float = 0.1
     llm_max_tokens: int = 2048
 
-    embedding_model: str = "gemini/gemini-embedding-001"
+    embedding_model: str = "gemini/gemini-embedding-2"
     embedding_dim: int = 768
     embedding_batch_size: int = 50
 
