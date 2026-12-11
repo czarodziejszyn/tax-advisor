@@ -31,10 +31,9 @@ services:
       - ./backend/data:/app/data
 
   web:
-    build:
-      context: ./frontend
-      args:
-        NEXT_PUBLIC_API_URL: http://localhost:8000
+    build: ./frontend
+    environment:
+      API_INTERNAL_URL: http://api:8000  # server-side proxy target; the browser only talks to web
     ports:
       - "3000:3000"
     depends_on:

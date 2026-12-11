@@ -1,6 +1,10 @@
 /** API client for the FastAPI backend. Types mirror backend/app/api/schemas.py. */
 
-export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+/**
+ * Empty by default: requests go to this app's own /api/* proxy (src/app/api/[...path]/route.ts), which forwards
+ * them to the backend. Set NEXT_PUBLIC_API_URL only to call the backend directly from the browser.
+ */
+export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "";
 
 export type Source = {
   n: number;
