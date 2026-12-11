@@ -1,5 +1,7 @@
 """LLM calls via LiteLLM (provider-agnostic), traced as Langfuse generations."""
 
+import asyncio
+import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -10,6 +12,35 @@ from app.config import get_settings
 from app.observability.tracing import generation
 
 litellm.drop_params = True  # ignore params a provider doesn't support instead of failing
+
+log = logging.getLogger(__name__)
+
+RETRYABLE = (
+    litellm.RateLimitError,
+    litellm.ServiceUnavailableError,
+    litellm.Timeout,
+    litellm.InternalServerError,
+)
+MAX_ATTEMPTS = 4
+
+
+async def acompletion_with_retry(**kwargs: Any) -> Any:
+    """Retry transient provider errors (429 quota, 503 overload) with exponential backoff.
+    Only the call setup is retried: for streams, errors after the first token are not retried, so partial
+    output is never duplicated."""
+    delay = 2.0
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            return await litellm.acompletion(**kwargs)
+        except RETRYABLE as e:
+            if attempt == MAX_ATTEMPTS:
+                raise
+            log.warning(
+                "LLM %s (attempt %d/%d), retrying in %.0fs", type(e).__name__, attempt, MAX_ATTEMPTS, delay
+            )
+            await asyncio.sleep(delay)
+            delay *= 3
+    raise AssertionError("unreachable")
 
 
 @dataclass
@@ -70,7 +101,7 @@ async def stream_chat(
     call_params = {"temperature": s.llm_temperature, "max_tokens": s.llm_max_tokens, **params}
     result.model = model
     with generation(name, model=model, input=messages, model_parameters=call_params, metadata=metadata) as g:
-        response = await litellm.acompletion(
+        response = await acompletion_with_retry(
             model=model, messages=messages, stream=True, stream_options={"include_usage": True}, **call_params
         )
         first = True
@@ -104,7 +135,7 @@ async def complete(messages: list[dict], *, name: str, metadata: dict | None = N
     model = params.pop("model", s.llm_model)
     call_params = {"temperature": s.llm_temperature, "max_tokens": s.llm_max_tokens, **params}
     with generation(name, model=model, input=messages, model_parameters=call_params, metadata=metadata) as g:
-        resp = await litellm.acompletion(model=model, messages=messages, **call_params)
+        resp = await acompletion_with_retry(model=model, messages=messages, **call_params)
         text = resp.choices[0].message.content or ""
         g.update(output=text, usage_details=_usage(resp) or None)
     return text

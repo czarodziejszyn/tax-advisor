@@ -46,3 +46,21 @@ async def test_stream_chat_collects_text_and_tool_calls(monkeypatch):
     msg = res.assistant_message()
     assert msg["tool_calls"][0]["function"]["name"] == "calc_umowa_o_dzielo"
     assert client  # module import kept for monkeypatch target clarity
+
+
+async def test_retry_on_rate_limit(monkeypatch):
+    calls = {"n": 0}
+
+    async def flaky(**kwargs):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise litellm.RateLimitError("quota", llm_provider="gemini", model="m")
+        return "ok"
+
+    async def no_sleep(_):
+        pass
+
+    monkeypatch.setattr(litellm, "acompletion", flaky)
+    monkeypatch.setattr(client.asyncio, "sleep", no_sleep)
+    assert await client.acompletion_with_retry(model="m", messages=[]) == "ok"
+    assert calls["n"] == 3

@@ -92,12 +92,14 @@ def _parse_json(text: str) -> dict:
     return json.loads(m.group()) if m else {}
 
 
-async def eval_generation(items: list[dict]) -> list[dict]:
+async def eval_generation(items: list[dict], delay: float = 0.0) -> list[dict]:
     s = get_settings()
     judge_model = s.judge_model or s.llm_model
     rows = []
     async with get_sessionmaker()() as session:
-        for item in items:
+        for i, item in enumerate(items):
+            if delay and i:
+                await asyncio.sleep(delay)  # stay under free-tier requests-per-minute quotas
             t0 = time.perf_counter()
             result = await answer(session, item["question"], session_id=f"eval-{datetime.now():%Y%m%d}")
             latency = time.perf_counter() - t0
@@ -268,6 +270,7 @@ async def main() -> int:
     p.add_argument("--k", type=int, default=8, help="retrieval depth")
     p.add_argument("--generate", action="store_true", help="also generate answers and judge them (uses LLM)")
     p.add_argument("--limit", type=int)
+    p.add_argument("--delay", type=float, default=0.0, help="seconds between generated items (rate limits)")
     p.add_argument("--min-hit-at-5", type=float, help="fail (exit 1) if retrieval hit@5 is below this")
     args = p.parse_args()
 
@@ -294,7 +297,7 @@ async def main() -> int:
     gen = []
     if args.generate:
         print("Generation eval...")
-        gen = await eval_generation(items)
+        gen = await eval_generation(items, delay=args.delay)
     summary = summarize(ret, gen)
     report = write_report(summary, ret, gen, meta)
     flush()
