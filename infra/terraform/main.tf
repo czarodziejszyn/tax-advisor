@@ -93,18 +93,47 @@ resource "azurerm_postgresql_flexible_server_database" "app" {
 
 # --- Container Apps ------------------------------------------------------------------------------------
 
-resource "azurerm_container_app_environment" "main" {
-  name                       = "cae-${var.prefix}"
-  location                   = azurerm_resource_group.main.location
-  resource_group_name        = azurerm_resource_group.main.name
-  log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id
-  logs_destination           = "log-analytics"
-  tags                       = local.tags
+# Created through azapi because the mode must be set explicitly: without it, Azure for Students creates an
+# "Express" environment, which supports neither Container Apps jobs nor internal-only ingress between apps.
+# Student subscriptions allow a single non-Express environment.
+resource "azapi_resource" "environment" {
+  type      = "Microsoft.App/managedEnvironments@2026-07-01"
+  name      = "cae-${var.prefix}-wp"
+  parent_id = azurerm_resource_group.main.id
+  location  = azurerm_resource_group.main.location
+  tags      = local.tags
+
+  schema_validation_enabled = false # API version may be newer than the provider's embedded schemas
+
+  body = {
+    properties = {
+      environmentMode  = "WorkloadProfiles"
+      workloadProfiles = [{ name = "Consumption", workloadProfileType = "Consumption" }]
+      appLogsConfiguration = {
+        destination = "log-analytics"
+        logAnalyticsConfiguration = {
+          customerId = azurerm_log_analytics_workspace.main.workspace_id
+        }
+      }
+    }
+  }
+
+  # Write-only: kept out of plan output, and Azure never returns it, so it can't cause a perpetual diff.
+  sensitive_body = {
+    properties = {
+      appLogsConfiguration = {
+        logAnalyticsConfiguration = {
+          sharedKey = azurerm_log_analytics_workspace.main.primary_shared_key
+        }
+      }
+    }
+  }
 }
 
 resource "azurerm_container_app" "api" {
   name                         = "ca-${var.prefix}-api"
-  container_app_environment_id = azurerm_container_app_environment.main.id
+  container_app_environment_id = azapi_resource.environment.id
+  workload_profile_name        = "Consumption"
   resource_group_name          = azurerm_resource_group.main.name
   revision_mode                = "Single"
   tags                         = local.tags
@@ -193,7 +222,8 @@ resource "azurerm_container_app" "api" {
 
 resource "azurerm_container_app" "web" {
   name                         = "ca-${var.prefix}-web"
-  container_app_environment_id = azurerm_container_app_environment.main.id
+  container_app_environment_id = azapi_resource.environment.id
+  workload_profile_name        = "Consumption"
   resource_group_name          = azurerm_resource_group.main.name
   revision_mode                = "Single"
   tags                         = local.tags
@@ -249,7 +279,8 @@ resource "azurerm_container_app_job" "ingestion" {
   name                         = "caj-${var.prefix}-ingest"
   location                     = azurerm_resource_group.main.location
   resource_group_name          = azurerm_resource_group.main.name
-  container_app_environment_id = azurerm_container_app_environment.main.id
+  container_app_environment_id = azapi_resource.environment.id
+  workload_profile_name        = "Consumption"
   replica_timeout_in_seconds   = 3600
   replica_retry_limit          = 1
   tags                         = local.tags
